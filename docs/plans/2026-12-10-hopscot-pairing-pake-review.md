@@ -1,6 +1,6 @@
 # Hopscot six-digit pairing: protocol design review
 
-Status: **review only; no implementation authorization**
+Status: **approved for candidate implementation**. The original review is kept below; the implemented choices are recorded at the end.
 
 ## Recommendation
 
@@ -65,3 +65,38 @@ This is a design sketch, not an approved wire format:
 ## Approval gate
 
 Before coding, review and approve the endpoint choice, primitive/version, exact transcript fields, role model, rate-limit limits, persistence semantics, and failure behavior. After approval, implement protocol state and tests before exposing GTK/CLI controls. Until then, keep fingerprint authorization unchanged.
+
+## Approved implementation
+
+The pairing branch uses the 1Password CPace implementation pinned at
+`7e2e42c7d359969f4356292c2bd2cf3ff6eeeecc`. Hopscot's integration has not
+received the upstream library's independent audit.
+
+- Host pairing opens a second IPv4 UDP DTLS socket on port 4243 by default.
+  It closes after 60 seconds, cancellation, a successful pairing, or five unsuccessful
+  remote attempts. Each window generates an independent six-digit OS-random code.
+  Five online guesses have a maximum success probability of 5 in 1,000,000 per
+  window. Reopening pairing generates a new code and a new attempt budget.
+- Pairing DTLS verifies the peers' certificate signatures and requires extended
+  master secret. Its separate endpoint accepts unknown self-signed certificates
+  only for pairing frames. CPace binds role-ordered SHA-256 hashes of the exact
+  certificates, the version label, and an exporter from that same DTLS channel.
+  The exporter also supplies the unique session ID. Input listen and connect
+  certificate checks remain pinned and do not accept unpaired peers.
+- The four bounded application frames carry the version, two public CPace offers
+  with authenticated input ports, reciprocal key confirmation, and completion.
+  The six-digit code is never sent on the network. Both devices may store the
+  other fingerprint only after verifying the peer confirmation. Each writes its
+  own file atomically. Packet loss or a local disk failure can still leave one
+  device paired; a new code can retry that pairing.
+- A successful pairing adds the peer configuration if needed. New peers remain
+  inactive until the user chooses an edge and enables them. No recurring code or
+  background pairing listener is needed once the certificate has been saved.
+- The host displays its LAN IPv4 addresses and pairing port. These are entered
+  alongside the code. Code-only device discovery would require a separate LAN
+  discovery feature. Local IPC clients already have authority to manage keys;
+  debug logging redacts the entered code. Linux GTK and the Windows/Linux CLI
+  offer the same pairing flow.
+- Cost is a DTLS handshake and a short Ristretto255 exchange per pairing attempt.
+  No PAKE work runs while forwarding mouse or keyboard events. There is no
+  account, authenticator service, or periodic background polling to install.

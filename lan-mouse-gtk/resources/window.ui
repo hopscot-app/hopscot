@@ -184,6 +184,19 @@
                           </object>
                         </child>
                         <child>
+                          <object class="AdwActionRow">
+                            <property name="title" translatable="yes">Pair a device</property>
+                            <property name="subtitle" translatable="yes">Connect with a code that expires in one minute</property>
+                            <child type="suffix">
+                              <object class="GtkButton">
+                                <property name="label" translatable="yes">Pair device</property>
+                                <property name="valign">center</property>
+                                <signal name="clicked" handler="handle_pair_device" swapped="true"/>
+                              </object>
+                            </child>
+                          </object>
+                        </child>
+                        <child>
                           <object class="AdwActionRow" id="fingerprint_row">
                             <property name="title">certificate fingerprint</property>
                             <property name="icon-name">auth-fingerprint-symbolic</property>

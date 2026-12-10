@@ -7,23 +7,44 @@ use crate::{
     dns::{DnsEvent, DnsResolver},
     emulation::{Emulation, EmulationEvent},
     listen::{LanMouseListener, ListenerCreationError},
+    pairing::{self, PairedPeer},
 };
 use futures::StreamExt;
 use lan_mouse_ipc::{
     AsyncFrontendListener, ClientHandle, FrontendEvent, FrontendRequest, IpcError,
     IpcListenerCreationError, Position, Status,
 };
-use local_channel::mpsc::{Receiver, channel};
+use local_channel::mpsc::{Receiver, Sender, channel};
 use log;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
-    net::{IpAddr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 use thiserror::Error;
 use tokio::{process::Command, signal, sync::Notify};
+use tokio_util::sync::CancellationToken;
+use webrtc_dtls::crypto::Certificate;
+use zeroize::Zeroizing;
+
+enum PairingRequest {
+    Host(u16),
+    Join(SocketAddr, Zeroizing<String>),
+}
+
+enum PairingUpdate {
+    Code {
+        id: u64,
+        code: String,
+        port: u16,
+    },
+    Finished {
+        id: u64,
+        result: Result<PairedPeer, pairing::PairError>,
+    },
+}
 
 #[derive(Debug, Error)]
 pub enum ServiceError {
@@ -56,6 +77,10 @@ pub struct Service {
     port: u16,
     /// the public key fingerprint for (D)TLS
     public_key_fingerprint: String,
+    certificate: Certificate,
+    pairing: Option<(u64, CancellationToken)>,
+    pairing_tx: Sender<PairingUpdate>,
+    pairing_rx: Receiver<PairingUpdate>,
     /// notify for pending frontend events
     frontend_event_pending: Notify,
     /// frontend events queued for sending
@@ -120,6 +145,7 @@ impl Service {
         let resolver = DnsResolver::new()?;
 
         let port = config.port();
+        let (pairing_tx, pairing_rx) = channel();
         let service = Self {
             config,
             capture,
@@ -128,6 +154,10 @@ impl Service {
             resolver,
             authorized_keys,
             public_key_fingerprint,
+            certificate: cert,
+            pairing: None,
+            pairing_tx,
+            pairing_rx,
             client_manager,
             frontend_event_pending: Default::default(),
             port,
@@ -164,6 +194,7 @@ impl Service {
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
                 event = self.resolver.event() => self.handle_resolver_event(event),
+                Some(update) = self.pairing_rx.recv() => self.handle_pairing_update(update),
                 fingerprint = self.rejected_peers.recv() => {
                     let fingerprint = fingerprint.expect("channel closed");
                     self.notify_frontend(FrontendEvent::ConnectionAttempt { fingerprint });
@@ -173,6 +204,9 @@ impl Service {
             }
         }
 
+        if let Some((_, cancel)) = self.pairing.take() {
+            cancel.cancel();
+        }
         log::info!("terminating service ...");
         log::debug!("terminating capture ...");
         self.capture.terminate().await;
@@ -190,6 +224,19 @@ impl Service {
             Err(e) => return log::error!("error receiving request: {e}"),
         };
         match request {
+            FrontendRequest::HostPairing { id, port } => {
+                self.start_pairing(id, PairingRequest::Host(port))
+            }
+            FrontendRequest::JoinPairing { id, address, code } => {
+                self.start_pairing(id, PairingRequest::Join(address, Zeroizing::new(code)));
+            }
+            FrontendRequest::CancelPairing { id } => {
+                if let Some((active_id, cancel)) = &self.pairing {
+                    if id == *active_id {
+                        cancel.cancel();
+                    }
+                }
+            }
             FrontendRequest::Activate(handle, active) => {
                 self.set_client_active(handle, active);
                 self.save_config();
@@ -249,9 +296,129 @@ impl Service {
         }
     }
 
-    fn save_config(&mut self) {
-        let clients = self.client_manager.clients();
-        let clients = clients
+    fn start_pairing(&mut self, id: u64, request: PairingRequest) {
+        if self.pairing.is_some() || self.port == 0 {
+            let error = if self.port == 0 {
+                "set a nonzero Hopscot input port before pairing"
+            } else {
+                "a pairing operation is already in progress"
+            };
+            self.notify_frontend(FrontendEvent::PairingFinished {
+                id,
+                result: Err(error.to_owned()),
+            });
+            return;
+        }
+        let cancel = CancellationToken::new();
+        self.pairing = Some((id, cancel.clone()));
+        let tx = self.pairing_tx.clone();
+        let cert = self.certificate.clone();
+        let input_port = self.port;
+        tokio::task::spawn_local(async move {
+            let result = match request {
+                PairingRequest::Host(port) => {
+                    pairing::host(
+                        SocketAddr::new(Ipv4Addr::UNSPECIFIED.into(), port),
+                        cert,
+                        input_port,
+                        cancel,
+                        |code, address| {
+                            let _ = tx.send(PairingUpdate::Code {
+                                id,
+                                code: code.to_owned(),
+                                port: address.port(),
+                            });
+                        },
+                    )
+                    .await
+                }
+                PairingRequest::Join(address, code) => {
+                    pairing::join(address, cert, input_port, code, cancel).await
+                }
+            };
+            let _ = tx.send(PairingUpdate::Finished { id, result });
+        });
+    }
+
+    fn handle_pairing_update(&mut self, update: PairingUpdate) {
+        match update {
+            PairingUpdate::Code { id, code, port } => {
+                if self
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|(active, cancel)| *active == id && !cancel.is_cancelled())
+                {
+                    self.notify_frontend(FrontendEvent::PairingCode {
+                        id,
+                        code,
+                        port,
+                        ips: pairing::lan_addresses(),
+                        seconds: pairing::LIFETIME.as_secs(),
+                    });
+                }
+            }
+            PairingUpdate::Finished { id, result } => {
+                let Some((active, cancel)) = &self.pairing else {
+                    return;
+                };
+                if *active != id {
+                    return;
+                }
+                let result = if cancel.is_cancelled() {
+                    Err(pairing::PairError::Canceled)
+                } else {
+                    result
+                };
+                self.pairing = None;
+                let result = result
+                    .map_err(|e| e.to_string())
+                    .and_then(|peer| self.persist_pairing(peer));
+                self.notify_frontend(FrontendEvent::PairingFinished { id, result });
+            }
+        }
+    }
+
+    fn persist_pairing(&mut self, peer: PairedPeer) -> Result<SocketAddr, String> {
+        let mut keys = self.authorized_keys.read().expect("lock").clone();
+        keys.entry(peer.fingerprint)
+            .or_insert_with(|| peer.address.ip().to_string());
+        let mut clients = self.client_configs();
+        let new_client = (!clients.iter().any(|c| {
+            c.port == peer.address.port()
+                && (c.ips.contains(&peer.address.ip())
+                    || c.hostname
+                        .as_deref()
+                        .and_then(|name| name.parse::<IpAddr>().ok())
+                        == Some(peer.address.ip()))
+        }))
+        .then(|| ConfigClient {
+            hostname: Some(peer.address.ip().to_string()),
+            ips: HashSet::from([peer.address.ip()]),
+            port: peer.address.port(),
+            pos: Position::Right,
+            offset: 0.0,
+            active: false,
+            enter_hook: None,
+            leave_hook: None,
+        });
+        clients.extend(new_client.iter().cloned());
+        self.config
+            .save_pairing(clients, keys.clone())
+            .map_err(|error| format!("could not save the paired peer: {error}"))?;
+        *self.authorized_keys.write().expect("lock") = keys.clone();
+        self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
+        if let Some(client) = new_client {
+            let handle = self.client_manager.add_with_config(client);
+            if let Some((config, state)) = self.client_manager.get_state(handle) {
+                self.notify_frontend(FrontendEvent::Created(handle, config, state));
+            }
+        }
+        Ok(peer.address)
+    }
+
+    fn client_configs(&self) -> Vec<ConfigClient> {
+        self.client_manager
+            .clients()
             .into_iter()
             .map(|(c, s)| ConfigClient {
                 ips: HashSet::from_iter(c.fix_ips),
@@ -263,8 +430,11 @@ impl Service {
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
             })
-            .collect();
-        self.config.set_clients(clients);
+            .collect()
+    }
+
+    fn save_config(&mut self) {
+        self.config.set_clients(self.client_configs());
         let authorized_keys = self.authorized_keys.read().expect("lock").clone();
         self.config.set_authorized_keys(authorized_keys);
         if let Err(e) = self.config.write_back() {

@@ -493,7 +493,7 @@ impl Window {
         self.request(FrontendRequest::RemoveAuthorizedKey(fp));
     }
 
-    fn request(&self, request: FrontendRequest) {
+    pub(super) fn request(&self, request: FrontendRequest) {
         let mut requester = self.imp().frontend_request_writer.borrow_mut();
         let requester = requester.as_mut().unwrap();
         if let Err(e) = requester.request(request) {
@@ -588,6 +588,49 @@ impl Window {
             authorized.append(&key_obj);
         }
         self.update_auth_placeholder_visibility();
+    }
+
+    fn open_pairing(&self) {
+        if let Some(dialog) = self.imp().pairing_window.borrow().as_ref() {
+            if dialog.window.is_visible() {
+                dialog.window.present();
+                return;
+            }
+        }
+        let dialog = crate::pairing_window::PairingWindow::new(self);
+        dialog.window.present();
+        self.imp().pairing_window.replace(Some(dialog));
+    }
+
+    pub(super) fn show_pairing_code(
+        &self,
+        id: u64,
+        code: &str,
+        ips: Vec<std::net::IpAddr>,
+        port: u16,
+        seconds: u64,
+    ) {
+        if let Some(dialog) = self
+            .imp()
+            .pairing_window
+            .borrow()
+            .as_ref()
+            .filter(|dialog| dialog.matches(id))
+        {
+            dialog.show_code(id, code, ips, port, seconds);
+        }
+    }
+
+    pub(super) fn finish_pairing(&self, id: u64, result: &Result<std::net::SocketAddr, String>) {
+        if let Some(dialog) = self
+            .imp()
+            .pairing_window
+            .borrow()
+            .as_ref()
+            .filter(|dialog| dialog.matches(id))
+        {
+            dialog.finish(result);
+        }
     }
 
     pub(super) fn set_pk_fp(&self, fingerprint: &str) {

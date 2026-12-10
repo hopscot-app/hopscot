@@ -10,6 +10,7 @@ mod key_row;
 mod macos_privacy;
 #[cfg(target_os = "macos")]
 mod macos_status_item;
+mod pairing_window;
 mod screen_arrangement;
 mod window;
 
@@ -330,6 +331,18 @@ fn build_ui(app: &Application) {
                         entering,
                     } => {
                         window.show_crossing_feedback(pos, fraction, entering);
+                    }
+                    FrontendEvent::PairingCode {
+                        id,
+                        code,
+                        ips,
+                        port,
+                        seconds,
+                    } => {
+                        window.show_pairing_code(id, &code, ips, port, seconds);
+                    }
+                    FrontendEvent::PairingFinished { id, result } => {
+                        window.finish_pairing(id, &result);
                     }
                     FrontendEvent::IncomingDisconnected(addr) => {
                         window.show_toast(format!("{addr} disconnected").as_str());

@@ -57,6 +57,18 @@ pub enum IpcError {
 }
 
 pub const DEFAULT_PORT: u16 = 4242;
+pub const DEFAULT_PAIRING_PORT: u16 = 4243;
+
+pub fn pairing_request_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+    let t = std::time::UNIX_EPOCH
+        .elapsed()
+        .unwrap_or_default()
+        .as_nanos() as u64;
+    t ^ u64::from(std::process::id()).rotate_left(17) ^ serial.rotate_left(37)
+}
 
 #[derive(Debug, Default, Eq, Hash, PartialEq, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -238,10 +250,33 @@ pub enum FrontendEvent {
     IncomingDisconnected(SocketAddr),
     /// failed connection attempt (approval for fingerprint required)
     ConnectionAttempt { fingerprint: String },
+    PairingCode {
+        id: u64,
+        code: String,
+        ips: Vec<IpAddr>,
+        port: u16,
+        seconds: u64,
+    },
+    PairingFinished {
+        id: u64,
+        result: Result<SocketAddr, String>,
+    },
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum FrontendRequest {
+    HostPairing {
+        id: u64,
+        port: u16,
+    },
+    JoinPairing {
+        id: u64,
+        address: SocketAddr,
+        code: String,
+    },
+    CancelPairing {
+        id: u64,
+    },
     /// activate/deactivate client
     Activate(ClientHandle, bool),
     /// add a new client

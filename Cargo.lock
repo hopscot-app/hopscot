@@ -1426,12 +1426,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hmac-sha512"
+version = "1.1.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baca011a79a69a2abc5e069c64411b0e7c408e952a683bab69ad95465b447650"
+
+[[package]]
 name = "hopscot"
 version = "0.11.0"
 dependencies = [
  "clap",
  "env_logger",
  "futures",
+ "getrandom 0.2.17",
+ "if-addrs",
  "input-capture",
  "input-emulation",
  "input-event",
@@ -1443,6 +1451,7 @@ dependencies = [
  "local-channel",
  "log",
  "notify",
+ "pake-cpace",
  "rcgen",
  "rustls",
  "serde",
@@ -1450,6 +1459,7 @@ dependencies = [
  "sha2",
  "shadow-rs",
  "slab",
+ "tempfile",
  "thiserror 2.0.18",
  "tokio",
  "tokio-util",
@@ -1457,6 +1467,7 @@ dependencies = [
  "toml_edit 0.22.27",
  "webrtc-dtls",
  "webrtc-util",
+ "zeroize",
 ]
 
 [[package]]
@@ -1601,6 +1612,16 @@ checksum = "3acae9609540aa318d1bc588455225fb2085b9ed0c4f6bd0d9d5bcd86f1a0344"
 dependencies = [
  "icu_normalizer",
  "icu_properties",
+]
+
+[[package]]
+name = "if-addrs"
+version = "0.13.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b2eeee38fef3aa9b4cc5f1beea8a2444fc00e7377cafae396de3f5c2065e24"
+dependencies = [
+ "libc",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1837,6 +1858,7 @@ dependencies = [
  "clap",
  "futures",
  "lan-mouse-ipc",
+ "rpassword",
  "thiserror 2.0.18",
  "tokio",
 ]
@@ -2215,6 +2237,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pake-cpace"
+version = "0.1.0"
+source = "git+https://github.com/1Password/cpace?rev=7e2e42c7d359969f4356292c2bd2cf3ff6eeeecc#7e2e42c7d359969f4356292c2bd2cf3ff6eeeecc"
+dependencies = [
+ "curve25519-dalek",
+ "getrandom 0.2.17",
+ "hmac-sha512",
+ "subtle",
+]
+
+[[package]]
 name = "pango"
 version = "0.20.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2560,6 +2593,27 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rpassword"
+version = "7.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1fa2c5d9304b618df61ff17f3d3485c6e1854a3d94902a49abbb8d43dfbe0464"
+dependencies = [
+ "libc",
+ "rtoolbox",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rtoolbox"
+version = "0.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9a1efe12a1469752d0e6ff5ebec0b6ef4924cc5c4c71046b0ec730040535819d"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

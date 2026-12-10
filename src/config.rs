@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env::{self, VarError};
 use std::fmt::Display;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -271,6 +271,7 @@ pub struct Config {
     watch_rx: tokio::sync::mpsc::Receiver<Result<notify::Event, notify::Error>>,
 }
 
+#[derive(Clone)]
 pub struct ConfigClient {
     pub ips: HashSet<IpAddr>,
     pub hostname: Option<String>,
@@ -564,6 +565,21 @@ impl Config {
         Ok(changed)
     }
 
+    pub(crate) fn save_pairing(
+        &mut self,
+        clients: Vec<ConfigClient>,
+        fingerprints: HashMap<String, String>,
+    ) -> Result<(), io::Error> {
+        let old = self.config_toml.clone();
+        self.set_clients(clients);
+        self.set_authorized_keys(fingerprints);
+        if let Err(error) = self.write_back() {
+            self.config_toml = old;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn write_back(&mut self) -> Result<(), io::Error> {
         log::info!("writing config to {:?}", self.config_path);
         /* the new config */
@@ -580,18 +596,20 @@ impl Config {
          */
 
         let _ = self.unwatch();
-        /* write new config to file */
-        if let Some(p) = self.config_path().parent() {
-            fs::create_dir_all(p)?;
-        }
-        {
-            let mut f = File::create(self.config_path())?;
-            f.write_all(new_config.as_bytes())?;
-            f.sync_all()?;
-        }
-
+        let result = (|| {
+            let path = self.config_path();
+            let parent = path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            fs::create_dir_all(parent)?;
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            file.write_all(new_config.as_bytes())?;
+            file.as_file().sync_all()?;
+            file.persist(path)?;
+            Ok(())
+        })();
         let _ = self.watch();
-
-        Ok(())
+        result
     }
 }

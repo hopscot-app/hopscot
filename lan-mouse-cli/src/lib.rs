@@ -1,12 +1,15 @@
 use clap::{Args, Parser, Subcommand};
 use futures::StreamExt;
 
-use std::{net::IpAddr, time::Duration};
+use std::{
+    net::{IpAddr, SocketAddr},
+    time::Duration,
+};
 use thiserror::Error;
 
 use lan_mouse_ipc::{
-    AsyncFrontendEventReader, ClientHandle, ConnectionError, FrontendEvent, FrontendRequest,
-    IpcError, Position, connect_async,
+    AsyncFrontendEventReader, ClientHandle, ConnectionError, DEFAULT_PAIRING_PORT, FrontendEvent,
+    FrontendRequest, IpcError, Position, connect_async, pairing_request_id,
 };
 
 #[derive(Debug, Error)]
@@ -20,6 +23,8 @@ pub enum CliError {
     FingerprintUnavailable,
     #[error("service did not acknowledge request in time")]
     ResponseTimeout,
+    #[error("pairing failed: {0}")]
+    Pairing(String),
 }
 
 #[derive(Parser, Clone, Debug, PartialEq, Eq)]
@@ -47,6 +52,17 @@ struct Client {
 enum CliSubcommand {
     /// show this device's public certificate fingerprint for pairing
     Fingerprint,
+    /// display a one-minute code for a nearby device to join
+    AcceptPair {
+        #[arg(long, default_value_t = DEFAULT_PAIRING_PORT)]
+        port: u16,
+    },
+    /// pair with a device that is displaying a code
+    Pair {
+        ip: std::net::Ipv4Addr,
+        #[arg(long, default_value_t = DEFAULT_PAIRING_PORT)]
+        port: u16,
+    },
     /// add a new client
     AddClient(Client),
     /// remove an existing client
@@ -114,6 +130,63 @@ async fn drain_sync(rx: &mut AsyncFrontendEventReader) -> Result<Option<String>,
     .map_err(|_| CliError::ResponseTimeout)?
 }
 
+async fn finish_pairing(
+    id: u64,
+    rx: &mut AsyncFrontendEventReader,
+    tx: &mut lan_mouse_ipc::AsyncFrontendRequestWriter,
+) -> Result<(), CliError> {
+    let events = async {
+        while let Some(event) = rx.next().await {
+            match event? {
+                FrontendEvent::PairingCode {
+                    id: current,
+                    code,
+                    ips,
+                    port,
+                    seconds,
+                } if current == id => {
+                    println!("Pairing code: {code} (expires in {seconds} seconds)");
+                    if ips.is_empty() {
+                        println!("Use this device's LAN IPv4 address and UDP port {port}.");
+                    } else {
+                        let endpoints: Vec<_> = ips
+                            .into_iter()
+                            .map(|ip| SocketAddr::new(ip, port).to_string())
+                            .collect();
+                        println!("Connect to {}", endpoints.join(" or "));
+                    }
+                }
+                FrontendEvent::PairingFinished {
+                    id: current,
+                    result,
+                } if current == id => {
+                    let address = result.map_err(CliError::Pairing)?;
+                    println!(
+                        "Paired with {address}. Choose an edge and activate the new peer to share input."
+                    );
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        Err(CliError::ResponseTimeout)
+    };
+    let result = tokio::select! {
+        result = tokio::time::timeout(Duration::from_secs(70), events) => result,
+        _ = tokio::signal::ctrl_c() => {
+            let _ = tx.request(FrontendRequest::CancelPairing { id }).await;
+            return Err(CliError::Pairing("canceled".into()));
+        }
+    };
+    match result {
+        Ok(result) => result,
+        Err(_) => {
+            let _ = tx.request(FrontendRequest::CancelPairing { id }).await;
+            Err(CliError::ResponseTimeout)
+        }
+    }
+}
+
 async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
     let (mut rx, mut tx) = connect_async(Some(Duration::from_millis(500))).await?;
     // Drain the automatic initial Sync burst before sending requests so a fast
@@ -123,6 +196,27 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
     let mut needs_sync_ack = false;
 
     match cmd {
+        CliSubcommand::AcceptPair { port } => {
+            let id = pairing_request_id();
+            tx.request(FrontendRequest::HostPairing { id, port })
+                .await?;
+            finish_pairing(id, &mut rx, &mut tx).await?;
+        }
+        CliSubcommand::Pair { ip, port } => {
+            let id = pairing_request_id();
+            let code =
+                tokio::task::spawn_blocking(|| rpassword::prompt_password("Six-digit code: "))
+                    .await
+                    .map_err(|error| CliError::Pairing(error.to_string()))?
+                    .map_err(|error| CliError::Pairing(error.to_string()))?;
+            tx.request(FrontendRequest::JoinPairing {
+                id,
+                address: SocketAddr::from((ip, port)),
+                code,
+            })
+            .await?;
+            finish_pairing(id, &mut rx, &mut tx).await?;
+        }
         CliSubcommand::Fingerprint => {
             let fingerprint = if let Some(fp) = initial_fp {
                 fp

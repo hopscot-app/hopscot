@@ -54,6 +54,7 @@ pub struct Window {
     pub capture_active: Cell<bool>,
     pub emulation_active: Cell<bool>,
     pub authorization_window: RefCell<Option<AuthorizationWindow>>,
+    pub(super) pairing_window: RefCell<Option<crate::pairing_window::PairingWindow>>,
 }
 
 #[glib::object_subclass]
@@ -80,6 +81,11 @@ impl Window {
     #[template_callback]
     fn handle_add_client_pressed(&self, _button: &Button) {
         self.obj().request_client_create();
+    }
+
+    #[template_callback]
+    fn handle_pair_device(&self, _: &Button) {
+        self.obj().open_pairing();
     }
 
     #[template_callback]
