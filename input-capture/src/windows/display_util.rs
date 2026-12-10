@@ -3,7 +3,7 @@ use windows::Win32::Foundation::RECT;
 
 use crate::Position;
 
-fn is_within_dp_region(point: (i32, i32), display: &RECT) -> bool {
+pub(crate) fn is_within_dp_region(point: (i32, i32), display: &RECT) -> bool {
     [
         Position::Left,
         Position::Right,
@@ -97,6 +97,19 @@ pub(crate) fn clamp_to_display_bounds(
     let (min_x, max_x) = (display.left, display.right - 1);
     let (min_y, max_y) = (display.top, display.bottom - 1);
     (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+/// Return the point's normalized coordinate along the selected display edge as Q0.16.
+pub(crate) fn edge_fraction(point: (i32, i32), display: &RECT, pos: Position) -> u16 {
+    let (coord, start, end) = match pos {
+        Position::Left | Position::Right => (point.1, display.top, display.bottom - 1),
+        Position::Top | Position::Bottom => (point.0, display.left, display.right - 1),
+    };
+    if end <= start {
+        return 32768;
+    }
+    let normalized = (coord.clamp(start, end) - start) as f64 / (end - start) as f64;
+    (normalized * u16::MAX as f64).round() as u16
 }
 
 /// Detects an outward push from Raw Input while the Windows cursor is already clamped

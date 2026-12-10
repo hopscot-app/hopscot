@@ -32,6 +32,7 @@ impl ClientManager {
             fix_ips: config_client.ips.into_iter().collect(),
             port: config_client.port,
             pos: config_client.pos,
+            offset: config_client.offset,
             cmd: config_client.enter_hook,
             leave_cmd: config_client.leave_hook,
         };
@@ -136,6 +137,12 @@ impl ClientManager {
             .borrow()
             .get(handle as usize)
             .map(|(c, _)| c.pos)
+    }
+
+    pub(crate) fn set_offset(&self, handle: ClientHandle, offset: f32) {
+        if let Some((config, _)) = self.clients.borrow_mut().get_mut(handle as usize) {
+            config.offset = offset.clamp(-1.0, 1.0);
+        }
     }
 
     /// remove a client from the list
@@ -302,6 +309,26 @@ impl ClientManager {
         if let Some((_, s)) = self.clients.borrow_mut().get_mut(handle as usize) {
             s.peer_commit = commit;
         }
+    }
+
+    pub(crate) fn set_peer_enter_at(&self, handle: ClientHandle, supported: bool) {
+        if let Some((_, state)) = self.clients.borrow_mut().get_mut(handle as usize) {
+            state.enter_at = supported;
+        }
+    }
+
+    pub(crate) fn supports_enter_at(&self, handle: ClientHandle) -> bool {
+        self.clients
+            .borrow()
+            .get(handle as usize)
+            .is_some_and(|(_, state)| state.enter_at)
+    }
+
+    pub(crate) fn get_offset(&self, handle: ClientHandle) -> f32 {
+        self.clients
+            .borrow()
+            .get(handle as usize)
+            .map_or(0.0, |(config, _)| config.offset)
     }
 
     pub(crate) fn active_addr(&self, handle: ClientHandle) -> Option<SocketAddr> {

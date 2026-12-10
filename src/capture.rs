@@ -37,14 +37,14 @@ pub(crate) enum ICaptureEvent {
     /// explicitly released in the meantime by
     /// either the remote client leaving its device region,
     /// a new device entering the screen or the release bind.
-    ClientEntered(u64),
+    ClientEntered(u64, Option<u16>),
     /// The previously active client was left, i.e. capture
     /// was released for the given handle. Mirrors
     /// [`ICaptureEvent::ClientEntered`] for the leave side
     /// and fires on every release path (release-bind chord,
     /// remote `Leave`, explicit `Release` request, send
     /// failure, or destroy of the active capture).
-    ClientLeft(u64),
+    ClientLeft(u64, Option<u16>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +86,8 @@ impl Capture {
         let cancellation_token = CancellationToken::new();
         let capture_task = CaptureTask {
             active_client: None,
+            entry_fraction: None,
+            landing_fraction: None,
             backend,
             cancellation_token: cancellation_token.clone(),
             captures: Default::default(),
@@ -236,6 +238,8 @@ impl EdgeGuard {
 
 struct CaptureTask {
     active_client: Option<CaptureHandle>,
+    entry_fraction: Option<u16>,
+    landing_fraction: Option<u16>,
     backend: Option<input_capture::Backend>,
     cancellation_token: CancellationToken,
     captures: Vec<(CaptureHandle, Position, CaptureType)>,
@@ -439,7 +443,8 @@ impl CaptureTask {
             return self.release_capture(capture).await;
         }
 
-        if event == CaptureEvent::Begin {
+        let is_begin = matches!(event, CaptureEvent::Begin | CaptureEvent::BeginAt(_));
+        if is_begin {
             let pos = self.get_pos(handle);
             match self.edge_guard.on_begin(pos, Instant::now()) {
                 BeginDecision::SuppressIncomingBounce => {
@@ -484,11 +489,23 @@ impl CaptureTask {
         }
 
         // activated a new client
-        if event == CaptureEvent::Begin && Some(handle) != self.active_client {
+        if is_begin && Some(handle) != self.active_client {
             self.state = State::WaitingForAck;
             self.active_client.replace(handle);
+            self.entry_fraction = match event {
+                CaptureEvent::BeginAt(fraction) => Some(fraction),
+                _ => None,
+            };
+            self.landing_fraction = self
+                .entry_fraction
+                .filter(|_| self.conn.supports_enter_at(handle))
+                .map(|fraction| {
+                    let normalized = f32::from(fraction) / f32::from(u16::MAX);
+                    let adjusted = (normalized - self.conn.get_offset(handle)).clamp(0.0, 1.0);
+                    (adjusted * f32::from(u16::MAX)).round() as u16
+                });
             self.event_tx
-                .send(ICaptureEvent::ClientEntered(handle))
+                .send(ICaptureEvent::ClientEntered(handle, self.entry_fraction))
                 .expect("channel closed");
         }
 
@@ -498,13 +515,16 @@ impl CaptureTask {
 
         let opposite_pos = to_proto_pos(self.get_pos(handle).opposite());
 
-        let event = match event {
-            CaptureEvent::Begin => ProtoEvent::Enter(opposite_pos),
-            CaptureEvent::Input(e) => match self.state {
-                // connection not acknowledged, repeat `Enter` event
-                State::WaitingForAck => ProtoEvent::Enter(opposite_pos),
-                State::Sending => ProtoEvent::Input(e),
-            },
+        let event = match (self.state, event) {
+            (State::Sending, CaptureEvent::Input(event)) => ProtoEvent::Input(event),
+            _ => self
+                .landing_fraction
+                .map_or(ProtoEvent::Enter(opposite_pos), |fraction| {
+                    ProtoEvent::EnterAt {
+                        pos: opposite_pos,
+                        fraction,
+                    }
+                }),
         };
 
         if let Err(e) = self.conn.send(event, handle).await {
@@ -527,7 +547,10 @@ impl CaptureTask {
             // teardown below so we never race against the peer
             // disappearing.
             self.event_tx
-                .send(ICaptureEvent::ClientLeft(handle))
+                .send(ICaptureEvent::ClientLeft(
+                    handle,
+                    self.entry_fraction.take(),
+                ))
                 .expect("channel closed");
             // Synthesize key-up events for every key still held in the
             // capture's pressed_keys set BEFORE sending Leave. Without

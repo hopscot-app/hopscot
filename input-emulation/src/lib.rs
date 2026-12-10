@@ -10,6 +10,8 @@ pub use self::error::{EmulationCreationError, EmulationError, InputEmulationErro
 
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+pub use windows::flash_edge;
 
 #[cfg(x11)]
 mod x11;
@@ -31,6 +33,14 @@ mod dummy;
 mod error;
 
 pub type EmulationHandle = u64;
+
+#[derive(Clone, Copy, Debug)]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {
@@ -153,6 +163,10 @@ impl InputEmulation {
         }
     }
 
+    pub async fn enter_at(&mut self, edge: Edge, fraction: u16) -> Result<(), EmulationError> {
+        self.emulation.enter_at(edge, fraction).await
+    }
+
     pub async fn create(&mut self, handle: EmulationHandle) -> bool {
         if self.handles.insert(handle) {
             self.pressed_keys.insert(handle, HashSet::new());
@@ -234,6 +248,9 @@ trait Emulation: Send {
         event: Event,
         handle: EmulationHandle,
     ) -> Result<(), EmulationError>;
+    async fn enter_at(&mut self, _edge: Edge, _fraction: u16) -> Result<(), EmulationError> {
+        Ok(())
+    }
     async fn create(&mut self, handle: EmulationHandle);
     async fn destroy(&mut self, handle: EmulationHandle);
     async fn terminate(&mut self);

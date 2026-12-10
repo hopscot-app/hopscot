@@ -24,6 +24,8 @@ pub struct Window {
     #[template_child]
     pub client_list: TemplateChild<ListBox>,
     #[template_child]
+    pub screen_arrangement: TemplateChild<gtk::DrawingArea>,
+    #[template_child]
     pub client_placeholder: TemplateChild<ActionRow>,
     #[template_child]
     pub port_entry: TemplateChild<Entry>,

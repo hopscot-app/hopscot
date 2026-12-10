@@ -128,7 +128,7 @@ impl TryFrom<&str> for Position {
     }
 }
 
-#[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub struct ClientConfig {
     /// hostname of this client
     pub hostname: Option<String>,
@@ -138,6 +138,8 @@ pub struct ClientConfig {
     pub port: u16,
     /// position of a client on screen
     pub pos: Position,
+    /// Signed normalized alignment offset; positive moves the peer down/right.
+    pub offset: f32,
     /// enter hook
     pub cmd: Option<String>,
     /// leave hook
@@ -151,6 +153,7 @@ impl Default for ClientConfig {
             hostname: Default::default(),
             fix_ips: Default::default(),
             pos: Default::default(),
+            offset: 0.0,
             cmd: None,
             leave_cmd: None,
         }
@@ -185,6 +188,9 @@ pub struct ClientState {
     /// that predates the Hello event. The frontend uses this to
     /// soft-warn on version mismatch.
     pub peer_commit: Option<[u8; 8]>,
+    /// negotiated peer support for proportional pointer entry
+    #[serde(default)]
+    pub enter_at: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,13 +228,19 @@ pub enum FrontendEvent {
         addr: SocketAddr,
         pos: Position,
     },
+    /// brief non-blocking feedback when control enters or leaves a peer edge
+    DeviceCrossing {
+        pos: Position,
+        fraction: Option<u16>,
+        entering: bool,
+    },
     /// incoming disconnected
     IncomingDisconnected(SocketAddr),
     /// failed connection attempt (approval for fingerprint required)
     ConnectionAttempt { fingerprint: String },
 }
 
-#[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum FrontendRequest {
     /// activate/deactivate client
     Activate(ClientHandle, bool),
@@ -248,6 +260,8 @@ pub enum FrontendRequest {
     UpdatePort(ClientHandle, u16),
     /// update position
     UpdatePosition(ClientHandle, Position),
+    /// update signed normalized alignment offset (-1..=1)
+    UpdateOffset(ClientHandle, f32),
     /// update fix-ips
     UpdateFixIps(ClientHandle, Vec<IpAddr>),
     /// request reenabling input capture

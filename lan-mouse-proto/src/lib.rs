@@ -72,6 +72,10 @@ pub enum ProtoEvent {
     /// recognize the event type silently skip it per the
     /// forward-compat handling in the receive loop.
     Hello { commit: [u8; 8] },
+    /// Feature negotiation. Bit 0 requests proportional-enter support; bit 1 advertises it.
+    Capabilities(u8),
+    /// Enter at a normalized position along the destination edge (Q0.16).
+    EnterAt { pos: Position, fraction: u16 },
 }
 
 impl Display for ProtoEvent {
@@ -93,6 +97,8 @@ impl Display for ProtoEvent {
                 let s = std::str::from_utf8(commit).unwrap_or("????????");
                 write!(f, "Hello({s})")
             }
+            ProtoEvent::Capabilities(flags) => write!(f, "Capabilities({flags:#04x})"),
+            ProtoEvent::EnterAt { pos, fraction } => write!(f, "EnterAt({pos}, {fraction})"),
         }
     }
 }
@@ -112,6 +118,8 @@ pub enum EventType {
     Leave,
     Ack,
     Hello,
+    Capabilities,
+    EnterAt,
 }
 
 impl ProtoEvent {
@@ -135,6 +143,8 @@ impl ProtoEvent {
             ProtoEvent::Leave(_) => EventType::Leave,
             ProtoEvent::Ack(_) => EventType::Ack,
             ProtoEvent::Hello { .. } => EventType::Hello,
+            ProtoEvent::Capabilities(_) => EventType::Capabilities,
+            ProtoEvent::EnterAt { .. } => EventType::EnterAt,
         }
     }
 }
@@ -196,6 +206,11 @@ impl TryFrom<[u8; MAX_EVENT_SIZE]> for ProtoEvent {
                 }
                 Ok(Self::Hello { commit })
             }
+            EventType::Capabilities => Ok(Self::Capabilities(decode_u8(&mut buf)?)),
+            EventType::EnterAt => Ok(Self::EnterAt {
+                pos: decode_u8(&mut buf)?.try_into()?,
+                fraction: decode_u16(&mut buf)?,
+            }),
         }
     }
 }
@@ -265,6 +280,11 @@ impl From<ProtoEvent> for ([u8; MAX_EVENT_SIZE], usize) {
                         encode_u8(buf, len, *b);
                     }
                 }
+                ProtoEvent::Capabilities(flags) => encode_u8(buf, len, flags),
+                ProtoEvent::EnterAt { pos, fraction } => {
+                    encode_u8(buf, len, pos as u8);
+                    encode_u16(buf, len, fraction);
+                }
             }
         }
         (buf, len)
@@ -284,6 +304,7 @@ macro_rules! decode_impl {
 }
 
 decode_impl!(u8);
+decode_impl!(u16);
 decode_impl!(u32);
 decode_impl!(i32);
 decode_impl!(f64);
@@ -304,6 +325,7 @@ macro_rules! encode_impl {
 }
 
 encode_impl!(u8);
+encode_impl!(u16);
 encode_impl!(u32);
 encode_impl!(i32);
 encode_impl!(f64);

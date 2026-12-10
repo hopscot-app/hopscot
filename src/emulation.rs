@@ -38,6 +38,7 @@ pub(crate) enum EmulationEvent {
         addr: SocketAddr,
         /// position of the connection
         pos: lan_mouse_ipc::Position,
+        fraction: Option<u16>,
         /// certificate fingerprint of the connection
         fingerprint: String,
     },
@@ -155,6 +156,7 @@ impl ListenTask {
         let mut interval = tokio::time::interval(Duration::from_secs(5));
         let mut last_response = HashMap::new();
         let mut rejected_connections = HashMap::new();
+        let mut active_entries = HashMap::new();
         loop {
             select! {
                 e = self.listener.next() => {match e {
@@ -162,15 +164,31 @@ impl ListenTask {
                         log::trace!("{event} <-<-<-<-<- {addr}");
                         last_response.insert(addr, Instant::now());
                         match event {
-                            ProtoEvent::Enter(pos) => {
+                            ProtoEvent::Enter(pos) | ProtoEvent::EnterAt { pos, .. } => {
                                 if let Some(fingerprint) = self.listener.get_certificate_fingerprint(addr).await {
-                                    log::info!("releasing capture: {addr} entered this device");
-                                    self.event_tx.send(EmulationEvent::ReleaseNotify).expect("channel closed");
+                                    let fraction = match event {
+                                        ProtoEvent::EnterAt { fraction, .. } => Some(fraction),
+                                        _ => None,
+                                    };
+                                    let entry = (to_ipc_pos(pos), fraction);
+                                    if active_entries.get(&addr) != Some(&entry) {
+                                        active_entries.insert(addr, entry);
+                                        self.event_tx.send(EmulationEvent::ReleaseNotify).expect("channel closed");
+                                        if let Some(fraction) = fraction {
+                                            self.emulation_proxy.enter_at(addr, edge_from_pos(pos), fraction);
+                                        }
+                                        self.event_tx.send(EmulationEvent::Entered { addr, pos: entry.0, fraction, fingerprint }).expect("channel closed");
+                                    }
                                     self.listener.reply(addr, ProtoEvent::Ack(0)).await;
-                                    self.event_tx.send(EmulationEvent::Entered{addr, pos: to_ipc_pos(pos), fingerprint}).expect("channel closed");
+                                }
+                            }
+                            ProtoEvent::Capabilities(flags) => {
+                                if flags & 0b01 != 0 {
+                                    self.listener.reply(addr, ProtoEvent::Capabilities(0b10)).await;
                                 }
                             }
                             ProtoEvent::Leave(_) => {
+                                active_entries.remove(&addr);
                                 self.emulation_proxy.remove(addr);
                                 self.listener.reply(addr, ProtoEvent::Ack(0)).await;
                                 self.event_tx
@@ -215,7 +233,10 @@ impl ListenTask {
                     // reenable emulation
                     EmulationRequest::Reenable => self.emulation_proxy.reenable(),
                     // notify the other end that we hit a barrier (should release capture)
-                    EmulationRequest::Release(addr) => self.listener.reply(addr, ProtoEvent::Leave(0)).await,
+                    EmulationRequest::Release(addr) => {
+                        active_entries.remove(&addr);
+                        self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                    }
                     EmulationRequest::ChangePort(port) => {
                         self.listener.request_port_change(port);
                         let result = self.listener.port_changed().await;
@@ -227,6 +248,7 @@ impl ListenTask {
                     last_response.retain(|&addr,instant| {
                         if instant.elapsed() > Duration::from_secs(1) {
                             log::warn!("releasing keys: {addr} not responding!");
+                            active_entries.remove(&addr);
                             self.emulation_proxy.remove(addr);
                             self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
                             false
@@ -254,6 +276,7 @@ pub(crate) struct EmulationProxy {
 
 enum ProxyRequest {
     Input(Event, SocketAddr),
+    EnterAt(SocketAddr, input_emulation::Edge, u16),
     Remove(SocketAddr),
     Terminate,
     Reenable,
@@ -304,6 +327,14 @@ impl EmulationProxy {
         }
     }
 
+    fn enter_at(&self, addr: SocketAddr, edge: input_emulation::Edge, fraction: u16) {
+        if self.emulation_active.get() {
+            self.request_tx
+                .send(ProxyRequest::EnterAt(addr, edge, fraction))
+                .expect("channel closed");
+        }
+    }
+
     fn remove(&self, addr: SocketAddr) {
         self.request_tx
             .send(ProxyRequest::Remove(addr))
@@ -350,6 +381,7 @@ impl EmulationTask {
                     ProxyRequest::Reenable => break,
                     ProxyRequest::Terminate => return,
                     ProxyRequest::Input(..) => { /* emulation inactive => ignore */ }
+                    ProxyRequest::EnterAt(..) => { /* emulation inactive => ignore */ }
                     ProxyRequest::Remove(..) => { /* emulation inactive => ignore */ }
                 }
             }
@@ -436,6 +468,12 @@ impl EmulationTask {
                             Err(e) => return Err(e.into()),
                         }
                     },
+                    ProxyRequest::EnterAt(addr, edge, fraction) => {
+                        let _ = addr;
+                        if let Err(error) = emulation.enter_at(edge, fraction).await {
+                            log::debug!("could not place pointer on entry: {error}");
+                        }
+                    }
                     ProxyRequest::Remove(addr) => {
                         self.refused_addrs.remove(&addr);
                         if let Some(handle) = self.handles.remove(&addr) {
@@ -459,11 +497,21 @@ fn to_ipc_pos(pos: Position) -> lan_mouse_ipc::Position {
     }
 }
 
+fn edge_from_pos(pos: Position) -> input_emulation::Edge {
+    match pos {
+        Position::Left => input_emulation::Edge::Left,
+        Position::Right => input_emulation::Edge::Right,
+        Position::Top => input_emulation::Edge::Top,
+        Position::Bottom => input_emulation::Edge::Bottom,
+    }
+}
+
 async fn wait_for_termination(rx: &mut Receiver<ProxyRequest>) {
     loop {
         match rx.recv().await.expect("channel closed") {
             ProxyRequest::Terminate => return,
             ProxyRequest::Input(_, _) => continue,
+            ProxyRequest::EnterAt(_, _, _) => continue,
             ProxyRequest::Remove(_) => continue,
             ProxyRequest::Reenable => continue,
         }

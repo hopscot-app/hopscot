@@ -71,13 +71,15 @@ struct ConfigToml {
     authorized_fingerprints: Option<HashMap<String, String>>,
 }
 
-#[derive(Clone, Serialize, Deserialize, Debug, Eq, PartialEq)]
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 struct TomlClient {
     hostname: Option<String>,
     host_name: Option<String>,
     ips: Option<Vec<IpAddr>>,
     port: Option<u16>,
     position: Option<Position>,
+    #[serde(default)]
+    offset: Option<f32>,
     activate_on_startup: Option<bool>,
     enter_hook: Option<String>,
     leave_hook: Option<String>,
@@ -274,6 +276,7 @@ pub struct ConfigClient {
     pub hostname: Option<String>,
     pub port: u16,
     pub pos: Position,
+    pub offset: f32,
     pub active: bool,
     pub enter_hook: Option<String>,
     pub leave_hook: Option<String>,
@@ -288,11 +291,17 @@ impl From<TomlClient> for ConfigClient {
         let ips = HashSet::from_iter(toml.ips.into_iter().flatten());
         let port = toml.port.unwrap_or(DEFAULT_PORT);
         let pos = toml.position.unwrap_or_default();
+        let offset = toml
+            .offset
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+            .clamp(-1.0, 1.0);
         Self {
             ips,
             hostname,
             port,
             pos,
+            offset,
             active,
             enter_hook,
             leave_hook,
@@ -313,6 +322,7 @@ impl From<ConfigClient> for TomlClient {
             Some(client.port)
         };
         let position = Some(client.pos);
+        let offset = (client.offset != 0.0).then_some(client.offset.clamp(-1.0, 1.0));
         let activate_on_startup = if client.active { Some(true) } else { None };
         let enter_hook = client.enter_hook;
         let leave_hook = client.leave_hook;
@@ -322,6 +332,7 @@ impl From<ConfigClient> for TomlClient {
             ips,
             port,
             position,
+            offset,
             activate_on_startup,
             enter_hook,
             leave_hook,

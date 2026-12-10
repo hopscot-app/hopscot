@@ -124,6 +124,8 @@ impl ClientRow {
         bindings.push(resolve_binding);
         bindings.push(ip_binding);
 
+        self.set_offset(client_object.property::<f64>("offset") as f32);
+
         // Render the initial collapsed subtitle from whatever
         // peer_commit the ClientObject was created with. Subsequent
         // changes are pushed by `Window::update_client_state` calling
@@ -151,6 +153,10 @@ impl ClientRow {
 
     pub fn set_position(&self, pos: Position) {
         self.imp().set_pos(pos);
+    }
+
+    pub fn set_offset(&self, offset: f32) {
+        self.imp().set_offset(offset);
     }
 
     pub fn set_dns_state(&self, resolved: bool) {

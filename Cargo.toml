@@ -83,6 +83,7 @@ default = [
     "x11_emulation",
 ]
 gtk = ["dep:lan-mouse-gtk"]
+gtk_crossing_overlay = ["gtk", "lan-mouse-gtk/crossing_overlay"]
 layer_shell_capture = ["input-capture/layer_shell"]
 x11_capture = ["input-capture/x11"]
 libei_capture = ["input-event/libei", "input-capture/libei"]

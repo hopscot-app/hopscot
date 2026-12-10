@@ -216,6 +216,14 @@
                           </object>
                         </property>
                         <child>
+                          <object class="GtkDrawingArea" id="screen_arrangement">
+                            <property name="height-request">176</property>
+                            <property name="hexpand">true</property>
+                            <property name="margin-start">12</property>
+                            <property name="margin-end">12</property>
+                          </object>
+                        </child>
+                        <child>
                           <object class="GtkListBox" id="client_list">
                             <property name="selection-mode">none</property>
                             <child type="placeholder">

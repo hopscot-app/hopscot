@@ -69,6 +69,28 @@
 				</property>
 			</object>
 		</child>
+		<child>
+			<object class="AdwActionRow">
+				<property name="title" translatable="yes">Screen alignment</property>
+				<property name="subtitle" translatable="yes">Positive shifts the peer down or right</property>
+				<child>
+					<object class="GtkScale" id="offset">
+						<property name="orientation">horizontal</property>
+						<property name="draw-value">true</property>
+						<property name="digits">2</property>
+						<property name="width-request">180</property>
+						<property name="adjustment">
+							<object class="GtkAdjustment">
+								<property name="lower">-1</property>
+								<property name="upper">1</property>
+								<property name="step-increment">0.01</property>
+								<property name="page-increment">0.1</property>
+							</object>
+						</property>
+					</object>
+				</child>
+			</object>
+		</child>
 		<!-- delete button -->
 		<child>
 			<object class="AdwActionRow" id="delete_row">

@@ -226,6 +226,13 @@ impl Service {
                 self.update_pos(handle, pos);
                 self.save_config();
             }
+            FrontendRequest::UpdateOffset(handle, offset) => {
+                if offset.is_finite() && (-1.0..=1.0).contains(&offset) {
+                    self.client_manager.set_offset(handle, offset);
+                    self.broadcast_client(handle);
+                    self.save_config();
+                }
+            }
             FrontendRequest::ResolveDns(handle) => self.resolve(handle),
             FrontendRequest::Sync => self.sync_frontend(),
             FrontendRequest::RemoveAuthorizedKey(key) => {
@@ -251,6 +258,7 @@ impl Service {
                 hostname: c.hostname,
                 port: c.port,
                 pos: c.pos,
+                offset: c.offset,
                 active: s.active,
                 enter_hook: c.cmd,
                 leave_hook: c.leave_cmd,
@@ -302,8 +310,10 @@ impl Service {
             EmulationEvent::Entered {
                 addr,
                 pos,
+                fraction,
                 fingerprint,
             } => {
+                self.notify_crossing(pos, fraction, true);
                 // check if already registered
                 if !self.incoming_conns.contains(&addr) {
                     self.add_incoming(addr, pos, fingerprint.clone());
@@ -321,6 +331,14 @@ impl Service {
                 }
             }
             EmulationEvent::Left { addr } => {
+                if let Some(pos) = self
+                    .incoming_conn_info
+                    .values()
+                    .find(|info| info.addr == addr)
+                    .map(|info| info.pos)
+                {
+                    self.notify_crossing(pos, None, false);
+                }
                 self.uipi_escape.clear(addr);
                 if self.incoming_controlling.remove(&addr) {
                     if let Some(pos) = self
@@ -428,12 +446,18 @@ impl Service {
                 self.capture_status = Status::Enabled;
                 self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
             }
-            ICaptureEvent::ClientEntered(handle) => {
+            ICaptureEvent::ClientEntered(handle, fraction) => {
                 log::info!("entering client {handle} ...");
+                if let Some((config, _)) = self.client_manager.get_state(handle) {
+                    self.notify_crossing(config.pos, fraction, true);
+                }
                 self.spawn_hook_command(handle, HookKind::Enter);
             }
-            ICaptureEvent::ClientLeft(handle) => {
+            ICaptureEvent::ClientLeft(handle, fraction) => {
                 log::info!("leaving client {handle} ...");
+                if let Some((config, _)) = self.client_manager.get_state(handle) {
+                    self.notify_crossing(config.pos, fraction, false);
+                }
                 self.spawn_hook_command(handle, HookKind::Leave);
             }
         }
@@ -532,6 +556,24 @@ impl Service {
         self.incoming_conn_info
             .remove(&handle)
             .map(|incoming| incoming.addr)
+    }
+
+    fn notify_crossing(&mut self, pos: Position, fraction: Option<u16>, entering: bool) {
+        #[cfg(windows)]
+        {
+            let edge = match pos {
+                Position::Left => input_emulation::Edge::Left,
+                Position::Right => input_emulation::Edge::Right,
+                Position::Top => input_emulation::Edge::Top,
+                Position::Bottom => input_emulation::Edge::Bottom,
+            };
+            input_emulation::flash_edge(edge, fraction);
+        }
+        self.notify_frontend(FrontendEvent::DeviceCrossing {
+            pos,
+            fraction,
+            entering,
+        });
     }
 
     fn notify_frontend(&mut self, event: FrontendEvent) {

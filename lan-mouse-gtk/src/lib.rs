@@ -1,6 +1,8 @@
 mod authorization_window;
 mod client_object;
 mod client_row;
+#[cfg(all(target_os = "linux", feature = "crossing_overlay"))]
+mod crossing_overlay;
 mod fingerprint_window;
 mod key_object;
 mod key_row;
@@ -8,6 +10,7 @@ mod key_row;
 mod macos_privacy;
 #[cfg(target_os = "macos")]
 mod macos_status_item;
+mod screen_arrangement;
 mod window;
 
 use std::{env, process, str, sync::OnceLock};
@@ -320,6 +323,13 @@ fn build_ui(app: &Application) {
                         pos,
                     } => {
                         window.show_toast(format!("device entered: {addr} ({pos})").as_str());
+                    }
+                    FrontendEvent::DeviceCrossing {
+                        pos,
+                        fraction,
+                        entering,
+                    } => {
+                        window.show_crossing_feedback(pos, fraction, entering);
                     }
                     FrontendEvent::IncomingDisconnected(addr) => {
                         window.show_toast(format!("{addr} disconnected").as_str());

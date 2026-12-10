@@ -331,11 +331,20 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
         display_util::clamp_to_display_bounds(displays, prev_pos, curr_pos)
     });
     ENTRY_POINT.replace(entry_point);
+    let fraction = DISPLAYS.with_borrow(|(displays, _)| {
+        displays
+            .iter()
+            .find(|display| display_util::is_within_dp_region(entry_point, display))
+            .map(|display| display_util::edge_fraction(entry_point, display, pos))
+    });
 
     /* notify main thread without ever blocking the WH_MOUSE_LL callback */
     log::debug!("ENTERED @ {prev_pos:?} -> {curr_pos:?}");
     let active = ACTIVE_CLIENT.get().expect("active client");
-    if let Err(e) = try_send_event(active, CaptureEvent::Begin) {
+    if let Err(e) = try_send_event(
+        active,
+        fraction.map_or(CaptureEvent::Begin, CaptureEvent::BeginAt),
+    ) {
         log::warn!("failed to enqueue capture begin: {e}");
         ACTIVE_CLIENT.take();
         return false;

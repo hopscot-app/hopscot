@@ -5,7 +5,7 @@ use adw::{ActionRow, ComboRow, prelude::*};
 use glib::{Binding, subclass::InitializingObject};
 use gtk::glib::subclass::Signal;
 use gtk::glib::{SignalHandlerId, clone};
-use gtk::{Button, CompositeTemplate, Entry, Switch, glib};
+use gtk::{Button, CompositeTemplate, Entry, Scale, Switch, glib};
 use lan_mouse_ipc::Position;
 use std::sync::OnceLock;
 
@@ -25,6 +25,8 @@ pub struct ClientRow {
     #[template_child]
     pub position: TemplateChild<ComboRow>,
     #[template_child]
+    pub offset: TemplateChild<Scale>,
+    #[template_child]
     pub delete_row: TemplateChild<ActionRow>,
     #[template_child]
     pub delete_button: TemplateChild<gtk::Button>,
@@ -34,6 +36,7 @@ pub struct ClientRow {
     hostname_change_handler: RefCell<Option<SignalHandlerId>>,
     port_change_handler: RefCell<Option<SignalHandlerId>>,
     position_change_handler: RefCell<Option<SignalHandlerId>>,
+    offset_change_handler: RefCell<Option<SignalHandlerId>>,
     set_state_handler: RefCell<Option<SignalHandlerId>>,
     pub client_object: RefCell<Option<ClientObject>>,
 }
@@ -91,6 +94,12 @@ impl ObjectImpl for ClientRow {
             }
         ));
         self.position_change_handler.replace(Some(handler));
+        let handler = self.offset.connect_value_changed(clone!(
+            #[weak(rename_to = row)]
+            self,
+            move |scale| row.handle_offset_changed(scale)
+        ));
+        self.offset_change_handler.replace(Some(handler));
         let handler = self.enable_switch.connect_state_set(clone!(
             #[weak(rename_to = row)]
             self,
@@ -121,6 +130,9 @@ impl ObjectImpl for ClientRow {
                     .build(),
                 Signal::builder("request-position-change")
                     .param_types([u32::static_type()])
+                    .build(),
+                Signal::builder("request-offset-change")
+                    .param_types([f64::static_type()])
                     .build(),
             ]
         })
@@ -162,6 +174,11 @@ impl ClientRow {
             .emit_by_name("request-position-change", &[&position.selected()])
     }
 
+    fn handle_offset_changed(&self, scale: &Scale) {
+        self.obj()
+            .emit_by_name::<()>("request-offset-change", &[&scale.value()]);
+    }
+
     pub(super) fn set_hostname(&self, hostname: Option<String>) {
         let position = self.hostname.position();
         let handler = self.hostname_change_handler.borrow();
@@ -200,6 +217,14 @@ impl ClientRow {
             .expect("client object")
             .set_position(pos.to_string());
         self.position.unblock_signal(handler);
+    }
+
+    pub(super) fn set_offset(&self, offset: f32) {
+        if let Some(handler) = self.offset_change_handler.borrow().as_ref() {
+            self.offset.block_signal(handler);
+            self.offset.set_value(offset as f64);
+            self.offset.unblock_signal(handler);
+        }
     }
 
     pub(super) fn set_active(&self, active: bool) {

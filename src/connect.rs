@@ -173,6 +173,14 @@ impl LanMouseConnection {
         self.recv_rx.recv().await.expect("channel closed")
     }
 
+    pub(crate) fn supports_enter_at(&self, handle: ClientHandle) -> bool {
+        self.client_manager.supports_enter_at(handle)
+    }
+
+    pub(crate) fn get_offset(&self, handle: ClientHandle) -> f32 {
+        self.client_manager.get_offset(handle)
+    }
+
     pub(crate) async fn send(
         &self,
         event: ProtoEvent,
@@ -252,6 +260,7 @@ async fn connect_to_handle(
             }
         };
         log::info!("client ({handle}) connected @ {addr}");
+        client_manager.set_peer_enter_at(handle, false);
         client_manager.set_active_addr(handle, Some(addr));
         conns.lock().await.insert(addr, conn.clone());
         connecting.lock().await.remove(&handle);
@@ -267,6 +276,10 @@ async fn connect_to_handle(
         .into();
         if let Err(e) = conn.send(&buf[..len]).await {
             log::debug!("hello send to {addr} failed: {e}");
+        }
+        let (buf, len) = ProtoEvent::Capabilities(0b01).into();
+        if let Err(e) = conn.send(&buf[..len]).await {
+            log::debug!("capability request to {addr} failed: {e}");
         }
 
         // poll connection for active
@@ -339,6 +352,11 @@ async fn receive_loop(
                     ProtoEvent::Hello { commit } => {
                         client_manager.set_peer_commit(handle, Some(commit));
                     }
+                    ProtoEvent::Capabilities(flags) => {
+                        if flags & 0b10 != 0 {
+                            client_manager.set_peer_enter_at(handle, true);
+                        }
+                    }
                     event => tx.send((handle, event)).expect("channel closed"),
                 }
             }
@@ -363,6 +381,7 @@ async fn disconnect(
     conns.lock().await.remove(&addr);
     client_manager.set_active_addr(handle, None);
     client_manager.set_peer_commit(handle, None);
+    client_manager.set_peer_enter_at(handle, false);
     let active: Vec<SocketAddr> = conns.lock().await.keys().copied().collect();
     log::info!("active connections: {active:?}");
 }

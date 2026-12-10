@@ -41,6 +41,24 @@ glib::wrapper! {
 }
 
 impl Window {
+    pub(super) fn show_crossing_feedback(
+        &self,
+        pos: Position,
+        _fraction: Option<u16>,
+        entering: bool,
+    ) {
+        #[cfg(all(target_os = "linux", feature = "crossing_overlay"))]
+        if crate::crossing_overlay::flash(pos, _fraction, entering) {
+            return;
+        }
+        let message = if entering {
+            format!("Pointer entered from the {pos} edge")
+        } else {
+            format!("Pointer left through the {pos} edge")
+        };
+        self.show_toast(&message);
+    }
+
     pub(super) fn new(app: &adw::Application, conn: FrontendRequestWriter) -> Self {
         let window: Self = Object::builder().property("application", app).build();
         window
@@ -119,6 +137,20 @@ impl Window {
     fn setup_clients(&self) {
         let model = gio::ListStore::new::<ClientObject>();
         self.imp().clients.replace(Some(model));
+
+        let window = self.downgrade();
+        crate::screen_arrangement::setup(
+            &self.imp().screen_arrangement,
+            self.clients(),
+            move |handle, original, edge, offset| {
+                if let Some(window) = window.upgrade() {
+                    if original != edge {
+                        window.request(FrontendRequest::UpdatePosition(handle, edge));
+                    }
+                    window.request(FrontendRequest::UpdateOffset(handle, offset));
+                }
+            },
+        );
 
         let selection_model = NoSelection::new(Some(self.clients()));
         self.imp().client_list.bind_model(
@@ -238,6 +270,22 @@ impl Window {
                             }
                         ),
                     );
+                    row.connect_closure(
+                        "request-offset-change",
+                        false,
+                        closure_local!(
+                            #[strong]
+                            window,
+                            move |row: ClientRow, offset: f64| {
+                                if let Some(client) = window.client_by_idx(row.index() as u32) {
+                                    window.request(FrontendRequest::UpdateOffset(
+                                        client.handle(),
+                                        offset as f32,
+                                    ));
+                                }
+                            }
+                        ),
+                    );
                     row.upcast()
                 }
             ),
@@ -289,6 +337,7 @@ impl Window {
     ) {
         let client = ClientObject::new(handle, client, state.clone());
         self.clients().append(&client);
+        self.imp().screen_arrangement.queue_draw();
         self.update_placeholder_visibility();
         self.update_dns_state(handle, !state.ips.is_empty());
     }
@@ -327,6 +376,7 @@ impl Window {
         };
 
         self.clients().remove(idx as u32);
+        self.imp().screen_arrangement.queue_draw();
         if self.clients().n_items() == 0 {
             self.update_placeholder_visibility();
         }
@@ -340,6 +390,8 @@ impl Window {
         row.set_hostname(client.hostname);
         row.set_port(client.port);
         row.set_position(client.pos);
+        row.set_offset(client.offset);
+        self.imp().screen_arrangement.queue_draw();
     }
 
     pub(super) fn update_client_state(&self, handle: ClientHandle, state: ClientState) {
@@ -372,6 +424,7 @@ impl Window {
             crate::client_object::peer_commit_to_string(state.peer_commit),
         );
         row.refresh_version_status();
+        self.imp().screen_arrangement.queue_draw();
     }
 
     fn client_object_for_handle(&self, handle: ClientHandle) -> Option<ClientObject> {

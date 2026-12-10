@@ -104,6 +104,18 @@ fn pos_to_barrier(r: &Region, pos: Position) -> (i32, i32, i32, i32) {
     }
 }
 
+fn edge_fraction(barrier: (i32, i32, i32, i32), pos: Position, cursor: (f32, f32)) -> u16 {
+    let (start, end, value) = match pos {
+        Position::Left | Position::Right => (barrier.1, barrier.3, cursor.1),
+        Position::Top | Position::Bottom => (barrier.0, barrier.2, cursor.0),
+    };
+    if end <= start {
+        return u16::MAX / 2;
+    }
+    let ratio = ((value - start as f32) / (end - start) as f32).clamp(0.0, 1.0);
+    (ratio * u16::MAX as f32).round() as u16
+}
+
 /// Ashpd does not expose fields
 #[derive(Clone, Copy, Debug)]
 struct ICBarrier {
@@ -541,7 +553,10 @@ async fn do_capture_session(
                     current_pos.replace(Some(pos));
 
                     // client entered => send event
-                    event_tx.send((pos, CaptureEvent::Begin)).await.expect("no channel");
+                    let fraction = barrier_rect
+                        .and_then(|rect| activated.cursor_position().map(|cursor| edge_fraction(rect, pos, cursor)));
+                    let begin = fraction.map_or(CaptureEvent::Begin, CaptureEvent::BeginAt);
+                    event_tx.send((pos, begin)).await.expect("no channel");
 
                     tokio::select! {
                         _ = notify_release.notified() => { /* capture release */

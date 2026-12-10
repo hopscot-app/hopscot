@@ -16,6 +16,7 @@ impl ClientObject {
             .property("hostname", client.hostname)
             .property("port", client.port as u32)
             .property("position", client.pos.to_string())
+            .property("offset", client.offset as f64)
             .property("active", state.active)
             .property(
                 "ips",
@@ -50,6 +51,7 @@ pub struct ClientData {
     pub port: u32,
     pub active: bool,
     pub position: String,
+    pub offset: f64,
     pub resolving: bool,
     pub ips: Vec<String>,
     pub peer_commit: Option<String>,

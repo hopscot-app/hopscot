@@ -26,8 +26,8 @@ use async_trait::async_trait;
 
 use reis::{
     ei::{
-        self, Button, Keyboard, Pointer, Scroll, button::ButtonState, handshake::ContextType,
-        keyboard::KeyState,
+        self, Button, Keyboard, Pointer, PointerAbsolute, Scroll, button::ButtonState,
+        handshake::ContextType, keyboard::KeyState,
     },
     event::{self, Connection, DeviceCapability, DeviceEvent, EiEvent, SeatEvent},
     tokio::EiConvertEventStream,
@@ -37,11 +37,12 @@ use input_event::{Event, KeyboardEvent, PointerEvent};
 
 use crate::error::EmulationError;
 
-use super::{Emulation, EmulationHandle, error::LibeiEmulationCreationError};
+use super::{Edge, Emulation, EmulationHandle, error::LibeiEmulationCreationError};
 
 #[derive(Clone, Default)]
 struct Devices {
     pointer: Arc<RwLock<Option<(ei::Device, ei::Pointer)>>>,
+    absolute: Arc<RwLock<Option<(ei::Device, PointerAbsolute, (u32, u32, u32, u32))>>>,
     scroll: Arc<RwLock<Option<(ei::Device, ei::Scroll)>>>,
     button: Arc<RwLock<Option<(ei::Device, ei::Button)>>>,
     keyboard: Arc<RwLock<Option<(ei::Device, ei::Keyboard)>>>,
@@ -181,6 +182,36 @@ impl Drop for LibeiEmulation {
 
 #[async_trait]
 impl Emulation for LibeiEmulation {
+    async fn enter_at(&mut self, edge: Edge, fraction: u16) -> Result<(), EmulationError> {
+        let absolute = self.devices.absolute.read().unwrap();
+        let Some((device, pointer, (x, y, width, height))) = absolute.as_ref() else {
+            return Ok(());
+        };
+        if *width == 0 || *height == 0 {
+            return Ok(());
+        }
+        let ratio = fraction as f32 / u16::MAX as f32;
+        let clearance_x = if *width > 20 { 10 } else { 0 };
+        let clearance_y = if *height > 20 { 10 } else { 0 };
+        let along_x =
+            (*x + clearance_x) as f32 + width.saturating_sub(1 + 2 * clearance_x) as f32 * ratio;
+        let along_y =
+            (*y + clearance_y) as f32 + height.saturating_sub(1 + 2 * clearance_y) as f32 * ratio;
+        let (x, y) = match edge {
+            Edge::Left => (*x as f32, along_y),
+            Edge::Right => ((*x + *width - 1) as f32, along_y),
+            Edge::Top => (along_x, *y as f32),
+            Edge::Bottom => (along_x, (*y + *height - 1) as f32),
+        };
+        pointer.motion_absolute(x, y);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
+        device.frame(self.conn.serial(), now);
+        Ok(())
+    }
+
     async fn consume(
         &mut self,
         event: Event,
@@ -339,6 +370,31 @@ async fn ei_event_handler(
                         .write()
                         .unwrap()
                         .replace((device.device().clone(), pointer));
+                }
+                if let Some(pointer) = e.device().interface::<PointerAbsolute>() {
+                    let regions = e.device().regions();
+                    if let Some(first) = regions.first() {
+                        let mut left = first.x;
+                        let mut top = first.y;
+                        let mut right = first.x.saturating_add(first.width);
+                        let mut bottom = first.y.saturating_add(first.height);
+                        for region in &regions[1..] {
+                            left = left.min(region.x);
+                            top = top.min(region.y);
+                            right = right.max(region.x.saturating_add(region.width));
+                            bottom = bottom.max(region.y.saturating_add(region.height));
+                        }
+                        devices.absolute.write().unwrap().replace((
+                            device.device().clone(),
+                            pointer,
+                            (
+                                left,
+                                top,
+                                right.saturating_sub(left),
+                                bottom.saturating_sub(top),
+                            ),
+                        ));
+                    }
                 }
                 if let Some(keyboard) = e.device().interface::<Keyboard>() {
                     devices

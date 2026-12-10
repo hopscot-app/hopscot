@@ -10,7 +10,9 @@ use std::io;
 use std::ops::BitOrAssign;
 use std::time::{Duration, Instant};
 use tokio::task::AbortHandle;
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
@@ -20,9 +22,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT_0, KEYEVENTF_EXTENDEDKEY, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, SendInput,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, XBUTTON1, XBUTTON2};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
+    GetSystemMetrics, LWA_ALPHA, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, SetCursorPos,
+    SetLayeredWindowAttributes, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, XBUTTON1, XBUTTON2,
+};
+use windows::core::PCWSTR;
 
-use super::{Emulation, EmulationHandle};
+use super::{Edge, Emulation, EmulationHandle};
 
 const DEFAULT_REPEAT_DELAY: Duration = Duration::from_millis(500);
 const DEFAULT_REPEAT_INTERVAL: Duration = Duration::from_millis(32);
@@ -87,6 +96,30 @@ impl WindowsEmulation {
 
 #[async_trait]
 impl Emulation for WindowsEmulation {
+    async fn enter_at(&mut self, edge: Edge, fraction: u16) -> Result<(), EmulationError> {
+        let x0 = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let y0 = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+        if width <= 0 || height <= 0 {
+            return Err(io::Error::other("Windows reported an empty virtual screen").into());
+        }
+        let along_x = edge_coordinate(x0, width, fraction);
+        let along_y = edge_coordinate(y0, height, fraction);
+        let point = match edge {
+            Edge::Left => (x0, along_y),
+            Edge::Right => (x0 + width - 1, along_y),
+            Edge::Top => (along_x, y0),
+            Edge::Bottom => (along_x, y0 + height - 1),
+        };
+        unsafe { SetCursorPos(point.0, point.1) }
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        self.rem_x = 0.0;
+        self.rem_y = 0.0;
+        self.last_cursor = Some(point);
+        Ok(())
+    }
+
     async fn consume(&mut self, event: Event, _: EmulationHandle) -> Result<(), EmulationError> {
         if let Event::Pointer(PointerEvent::Motion { time: _, dx, dy }) = event {
             let (ix, iy) = self.consume_subpixel(dx, dy);
@@ -171,6 +204,108 @@ impl Emulation for WindowsEmulation {
         self.rem_y = 0.0;
         self.last_cursor = None;
     }
+}
+
+fn edge_coordinate(origin: i32, extent: i32, fraction: u16) -> i32 {
+    let clearance = if extent > 20 { 10 } else { 0 };
+    let lo = origin + clearance;
+    let hi = origin + extent - 1 - clearance;
+    let point = origin + ((extent - 1) as f64 * fraction as f64 / u16::MAX as f64).round() as i32;
+    point.clamp(lo, hi)
+}
+
+pub fn flash_edge(edge: Edge, fraction: Option<u16>) {
+    std::thread::spawn(move || {
+        if let Err(error) = show_edge_flash(edge, fraction.unwrap_or(u16::MAX / 2)) {
+            log::debug!("could not show Windows edge flash: {error}");
+        }
+    });
+}
+
+fn show_edge_flash(edge: Edge, fraction: u16) -> windows::core::Result<()> {
+    static CLASS_NAME: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+    static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let class_name = CLASS_NAME.get_or_init(|| "HopscotCrossingOverlay\0".encode_utf16().collect());
+    let module = unsafe { GetModuleHandleW(None)? };
+    let registered = REGISTERED.get_or_init(|| {
+        let brush = unsafe { CreateSolidBrush(COLORREF(0x00e65f31)) };
+        let class = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(overlay_wnd_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: module.into(),
+            hIcon: Default::default(),
+            hCursor: Default::default(),
+            hbrBackground: brush,
+            lpszMenuName: PCWSTR::null(),
+            lpszClassName: PCWSTR(class_name.as_ptr()),
+        };
+        unsafe { RegisterClassW(&class) != 0 }
+    });
+    if !registered {
+        return Err(windows::core::Error::from_win32());
+    }
+
+    let x0 = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let y0 = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+    if width <= 0 || height <= 0 {
+        return Ok(());
+    }
+    let bar = 8;
+    let length = 180.min(width.min(height));
+    let x = (edge_coordinate(x0, width, fraction) - length / 2).clamp(x0, x0 + width - length);
+    let y = (edge_coordinate(y0, height, fraction) - length / 2).clamp(y0, y0 + height - length);
+    let (x, y, w, h) = match edge {
+        Edge::Left => (x0, y, bar, length),
+        Edge::Right => (x0 + width - bar, y, bar, length),
+        Edge::Top => (x, y0, length, bar),
+        Edge::Bottom => (x, y0 + height - bar, length, bar),
+    };
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+            PCWSTR(class_name.as_ptr()),
+            PCWSTR::null(),
+            WS_POPUP,
+            x,
+            y,
+            w,
+            h,
+            None,
+            None,
+            Some(module.into()),
+            None,
+        )?
+    };
+    unsafe {
+        SetLayeredWindowAttributes(hwnd, COLORREF(0), 190, LWA_ALPHA)?;
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        let _ = UpdateWindow(hwnd);
+    }
+    let started = Instant::now();
+    let duration = Duration::from_millis(210);
+    while started.elapsed() < duration {
+        let progress = (started.elapsed().as_secs_f64() / duration.as_secs_f64()).min(1.0);
+        let alpha = (190.0 * (1.0 - progress).powi(3)) as u8;
+        if unsafe { SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA) }.is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    unsafe { DestroyWindow(hwnd)? };
+    Ok(())
+}
+
+unsafe extern "system" fn overlay_wnd_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
 }
 
 impl WindowsEmulation {
