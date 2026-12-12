@@ -99,17 +99,22 @@ pub(crate) fn clamp_to_display_bounds(
     (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
-/// Return the point's normalized coordinate along the selected display edge as Q0.16.
-pub(crate) fn edge_fraction(point: (i32, i32), display: &RECT, pos: Position) -> u16 {
-    let (coord, start, end) = match pos {
-        Position::Left | Position::Right => (point.1, display.top, display.bottom - 1),
-        Position::Top | Position::Bottom => (point.0, display.left, display.right - 1),
+/// Return the point's normalized coordinate along the desktop edge as Q0.16.
+pub(crate) fn edge_fraction(point: (i32, i32), displays: &[RECT], pos: Position) -> Option<u16> {
+    let (first, rest) = displays.split_first()?;
+    let (coord, span): (_, fn(&RECT) -> (i32, i32)) = match pos {
+        Position::Left | Position::Right => (point.1, |d| (d.top, d.bottom - 1)),
+        Position::Top | Position::Bottom => (point.0, |d| (d.left, d.right - 1)),
     };
+    let (start, end) = rest
+        .iter()
+        .map(span)
+        .fold(span(first), |(low, high), (a, b)| (low.min(a), high.max(b)));
     if end <= start {
-        return 32768;
+        return Some(32768);
     }
     let normalized = (coord.clamp(start, end) - start) as f64 / (end - start) as f64;
-    (normalized * u16::MAX as f64).round() as u16
+    Some((normalized * u16::MAX as f64).round() as u16)
 }
 
 /// Detects an outward push from Raw Input while the Windows cursor is already clamped
@@ -128,25 +133,25 @@ pub(crate) fn edge_push_at_boundary(
     for d in displays {
         let on_y = y >= d.top && y < d.bottom;
         let on_x = x >= d.left && x < d.right;
-        if on_y && x <= d.left && dx < 0 && clients.contains(&Position::Left) {
+        if on_y && x == d.left && dx < 0 && clients.contains(&Position::Left) {
             let next = (x + dx.signum(), y);
             if !in_display_region(next, displays) {
                 return Some(Position::Left);
             }
         }
-        if on_y && x >= d.right - 1 && dx > 0 && clients.contains(&Position::Right) {
+        if on_y && x == d.right - 1 && dx > 0 && clients.contains(&Position::Right) {
             let next = (x + dx.signum(), y);
             if !in_display_region(next, displays) {
                 return Some(Position::Right);
             }
         }
-        if on_x && y <= d.top && dy < 0 && clients.contains(&Position::Top) {
+        if on_x && y == d.top && dy < 0 && clients.contains(&Position::Top) {
             let next = (x, y + dy.signum());
             if !in_display_region(next, displays) {
                 return Some(Position::Top);
             }
         }
-        if on_x && y >= d.bottom - 1 && dy > 0 && clients.contains(&Position::Bottom) {
+        if on_x && y == d.bottom - 1 && dy > 0 && clients.contains(&Position::Bottom) {
             let next = (x, y + dy.signum());
             if !in_display_region(next, displays) {
                 return Some(Position::Bottom);
@@ -209,5 +214,42 @@ mod tests {
             edge_push_at_boundary((3839, 500), 5, 0, &displays, &clients),
             Some(Position::Right)
         );
+    }
+
+    #[test]
+    fn edge_push_does_not_use_the_far_side_of_a_gapped_desktop() {
+        let mut displays = hd();
+        displays.push(RECT {
+            left: 2000,
+            top: 0,
+            right: 3920,
+            bottom: 1080,
+        });
+        let clients = HashSet::from([Position::Right]);
+        assert_eq!(
+            edge_push_at_boundary((1950, 500), 5, 0, &displays, &clients),
+            None
+        );
+    }
+
+    #[test]
+    fn stacked_monitors_send_distinct_positions_along_the_desktop_edge() {
+        let displays = [
+            RECT {
+                left: 0,
+                top: -100,
+                right: 100,
+                bottom: 0,
+            },
+            RECT {
+                left: 0,
+                top: 0,
+                right: 100,
+                bottom: 100,
+            },
+        ];
+        let upper = edge_fraction((0, -50), &displays, Position::Left).unwrap();
+        let lower = edge_fraction((0, 50), &displays, Position::Left).unwrap();
+        assert!(upper < u16::MAX / 2 && lower > u16::MAX / 2);
     }
 }

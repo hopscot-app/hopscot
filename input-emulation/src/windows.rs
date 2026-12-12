@@ -10,9 +10,14 @@ use std::io;
 use std::ops::BitOrAssign;
 use std::time::{Duration, Instant};
 use tokio::task::AbortHandle;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, EnumDisplayMonitors, HDC, HMONITOR, UpdateWindow,
+};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
@@ -23,15 +28,16 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT_0, KEYEVENTF_EXTENDEDKEY, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos,
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetPhysicalCursorPos,
     GetSystemMetrics, LWA_ALPHA, RegisterClassW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, SetCursorPos,
-    SetLayeredWindowAttributes, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, XBUTTON1, XBUTTON2,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes,
+    SetPhysicalCursorPos, ShowWindow, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, XBUTTON1, XBUTTON2,
 };
 use windows::core::PCWSTR;
 
 use super::{Edge, Emulation, EmulationHandle};
+use input_event::screen_edge::{Monitor, fraction_at_exposed_edge, landing_point};
 
 const DEFAULT_REPEAT_DELAY: Duration = Duration::from_millis(500);
 const DEFAULT_REPEAT_INTERVAL: Duration = Duration::from_millis(32);
@@ -97,23 +103,12 @@ impl WindowsEmulation {
 #[async_trait]
 impl Emulation for WindowsEmulation {
     async fn enter_at(&mut self, edge: Edge, fraction: u16) -> Result<(), EmulationError> {
-        let x0 = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-        let y0 = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
-        let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
-        let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
-        if width <= 0 || height <= 0 {
-            return Err(io::Error::other("Windows reported an empty virtual screen").into());
-        }
-        let along_x = edge_coordinate(x0, width, fraction);
-        let along_y = edge_coordinate(y0, height, fraction);
-        let point = match edge {
-            Edge::Left => (x0, along_y),
-            Edge::Right => (x0 + width - 1, along_y),
-            Edge::Top => (along_x, y0),
-            Edge::Bottom => (along_x, y0 + height - 1),
-        };
-        unsafe { SetCursorPos(point.0, point.1) }
+        let monitors = physical_monitors().map_err(|error| io::Error::other(error.to_string()))?;
+        let point = landing_point(&monitors, edge, fraction)
+            .ok_or_else(|| io::Error::other("Windows reported no usable monitors"))?;
+        unsafe { SetPhysicalCursorPos(point.0, point.1) }
             .map_err(|error| io::Error::other(error.to_string()))?;
+        log::debug!("cursor landed at {point:?} on {edge:?} (fraction {fraction})");
         self.rem_x = 0.0;
         self.rem_y = 0.0;
         self.last_cursor = Some(point);
@@ -204,6 +199,50 @@ impl Emulation for WindowsEmulation {
         self.rem_y = 0.0;
         self.last_cursor = None;
     }
+}
+
+fn physical_monitors() -> windows::core::Result<Vec<Monitor>> {
+    unsafe extern "system" fn collect(
+        _: HMONITOR,
+        _: HDC,
+        rect: *mut RECT,
+        data: LPARAM,
+    ) -> windows::core::BOOL {
+        // EnumDisplayMonitors calls synchronously with a monitor rectangle and our Vec pointer.
+        let rect = unsafe { &*rect };
+        let monitors = unsafe { &mut *(data.0 as *mut Vec<Monitor>) };
+        if rect.left < rect.right && rect.top < rect.bottom {
+            monitors.push(Monitor {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            });
+        }
+        true.into()
+    }
+
+    let mut monitors = Vec::new();
+    unsafe {
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if previous.0.is_null() {
+            return Err(windows::core::Error::from_win32());
+        }
+        let result = EnumDisplayMonitors(
+            None,
+            None,
+            Some(collect),
+            LPARAM((&mut monitors as *mut Vec<Monitor>) as isize),
+        )
+        .ok();
+        SetThreadDpiAwarenessContext(previous);
+        result?;
+    }
+    Ok(monitors)
+}
+
+pub fn position_at_edge(edge: Edge) -> Option<u16> {
+    fraction_at_exposed_edge(&physical_monitors().ok()?, edge, cursor_pos()?)
 }
 
 fn edge_coordinate(origin: i32, extent: i32, fraction: u16) -> i32 {
@@ -343,7 +382,7 @@ impl WindowsEmulation {
 /// as long as the refusal lasts, so the failure is reported to the caller instead.
 fn cursor_pos() -> Option<(i32, i32)> {
     let mut pt = POINT::default();
-    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+    if unsafe { GetPhysicalCursorPos(&mut pt) }.is_ok() {
         Some((pt.x, pt.y))
     } else {
         None
@@ -562,7 +601,7 @@ mod tests {
             ),
             (12.0, 2.0)
         );
-        // GetCursorPos unavailable (e.g. UAC Secure Desktop) counts as blocked
+        // An unavailable cursor position (e.g. UAC Secure Desktop) counts as blocked.
         assert_eq!(
             blocked_motion_delta(12, 0, 12.0, 0.0, Some((500, 500)), None, None),
             (12.0, 0.0)

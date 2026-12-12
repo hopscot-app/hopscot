@@ -24,19 +24,20 @@ use windows::core::{PCWSTR, w};
 
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    EDD_GET_DEVICE_INTERFACE_NAME, GetCursorPos, GetMessageW, HOOKPROC, KBDLLHOOKSTRUCT,
+    EDD_GET_DEVICE_INTERFACE_NAME, GetMessageW, GetPhysicalCursorPos, HOOKPROC, KBDLLHOOKSTRUCT,
     LLKHF_EXTENDED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, RegisterClassW, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_INPUT, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN,
-    WM_XBUTTONUP, WNDCLASSW, WNDPROC,
+    PostThreadMessageW, RegisterClassW, SetPhysicalCursorPos, SetWindowsHookExW, TranslateMessage,
+    WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_INPUT, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WNDPROC,
 };
 
 use input_event::{
     BTN_BACK, BTN_FORWARD, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, Event, HOPSCOT_INJECTED_EXTRA_INFO,
     KeyboardEvent, PointerEvent,
     scancode::{self, Linux},
+    screen_edge::{Edge, Monitor, landing_point},
 };
 
 use super::{CaptureEvent, Position, display_util};
@@ -58,8 +59,9 @@ impl EventThread {
         }
     }
 
-    pub(crate) fn release_capture(&self) {
-        self.signal(RequestType::Release);
+    pub(crate) fn release_capture(&self, fraction: Option<u16>) {
+        let value = fraction.map_or(0, |fraction| fraction as isize + 1);
+        self.signal_with_value(RequestType::Release, value);
     }
 
     pub(crate) fn create(&self, pos: Position) {
@@ -83,9 +85,13 @@ impl EventThread {
     }
 
     fn signal(&self, event_type: RequestType) {
+        self.signal_with_value(event_type, 0);
+    }
+
+    fn signal_with_value(&self, event_type: RequestType, value: isize) {
         let id = self.thread_id;
         if let Err(e) =
-            unsafe { PostThreadMessageW(id, WM_USER, WPARAM(event_type as usize), LPARAM(0)) }
+            unsafe { PostThreadMessageW(id, WM_USER, WPARAM(event_type as usize), LPARAM(value)) }
         {
             log::warn!("failed to signal windows capture event thread ({id}): {e}");
         }
@@ -263,9 +269,17 @@ fn start_routine(
             match msg.wParam.0 {
                 x if x == RequestType::Exit as usize => break,
                 x if x == RequestType::Release as usize => {
-                    ACTIVE_CLIENT.take();
+                    let active = ACTIVE_CLIENT.take();
                     PREV_POS.take();
                     LAST_INJECTED_EDGE_AT.set(None);
+                    let fraction = msg
+                        .lParam
+                        .0
+                        .checked_sub(1)
+                        .and_then(|value| u16::try_from(value).ok());
+                    if let (Some(pos), Some(fraction)) = (active, fraction) {
+                        release_pointer_at(pos, fraction);
+                    }
                 }
                 x if x == RequestType::ClientUpdate as usize => {
                     let requests = {
@@ -331,20 +345,12 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
         display_util::clamp_to_display_bounds(displays, prev_pos, curr_pos)
     });
     ENTRY_POINT.replace(entry_point);
-    let fraction = DISPLAYS.with_borrow(|(displays, _)| {
-        displays
-            .iter()
-            .find(|display| display_util::is_within_dp_region(entry_point, display))
-            .map(|display| display_util::edge_fraction(entry_point, display, pos))
-    });
+    let begin = DISPLAYS.with_borrow(|(displays, _)| capture_begin_at(entry_point, displays, pos));
 
     /* notify main thread without ever blocking the WH_MOUSE_LL callback */
     log::debug!("ENTERED @ {prev_pos:?} -> {curr_pos:?}");
     let active = ACTIVE_CLIENT.get().expect("active client");
-    if let Err(e) = try_send_event(
-        active,
-        fraction.map_or(CaptureEvent::Begin, CaptureEvent::BeginAt),
-    ) {
+    if let Err(e) = try_send_event(active, begin) {
         log::warn!("failed to enqueue capture begin: {e}");
         ACTIVE_CLIENT.take();
         return false;
@@ -368,15 +374,17 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
             if ACTIVE_CLIENT.get().is_none() {
                 let entered = DISPLAYS.with_borrow_mut(|(displays, generation)| {
                     update_display_regions(displays, generation);
-                    display_util::entered_barrier(prev_pos, curr_pos, displays)
+                    let pos = display_util::entered_barrier(prev_pos, curr_pos, displays)?;
+                    let point = display_util::clamp_to_display_bounds(displays, prev_pos, curr_pos);
+                    Some((pos, capture_begin_at(point, displays, pos)))
                 });
-                if let Some(pos) = entered {
+                if let Some((pos, begin)) = entered {
                     let debounced = LAST_INJECTED_EDGE_AT
                         .get()
                         .is_some_and(|(p, t)| p == pos && t.elapsed() < Duration::from_millis(150));
                     if !debounced && CLIENTS.with_borrow(|clients| clients.contains(&pos)) {
                         LAST_INJECTED_EDGE_AT.set(Some((pos, Instant::now())));
-                        let _ = try_send_event(pos, CaptureEvent::Begin);
+                        let _ = try_send_event(pos, begin);
                     }
                 }
             }
@@ -519,21 +527,55 @@ fn handle_raw_input(lparam: LPARAM) {
     }
 
     let mut pt = POINT::default();
-    if unsafe { GetCursorPos(&mut pt) }.is_err() {
+    if unsafe { GetPhysicalCursorPos(&mut pt) }.is_err() {
         return;
     }
 
+    let point = (pt.x, pt.y);
     let entered = DISPLAYS.with_borrow_mut(|(displays, generation)| {
         update_display_regions(displays, generation);
-        CLIENTS.with_borrow(|clients| {
-            display_util::edge_push_at_boundary((pt.x, pt.y), dx, dy, displays, clients)
-        })
+        let pos = CLIENTS.with_borrow(|clients| {
+            display_util::edge_push_at_boundary(point, dx, dy, displays, clients)
+        })?;
+        Some((pos, capture_begin_at(point, displays, pos)))
     });
-    if let Some(pos) = entered {
+    if let Some((pos, begin)) = entered {
         ACTIVE_CLIENT.replace(Some(pos));
-        ENTRY_POINT.replace((pt.x, pt.y));
-        if try_send_event(pos, CaptureEvent::Begin).is_err() {
+        ENTRY_POINT.replace(point);
+        if try_send_event(pos, begin).is_err() {
             ACTIVE_CLIENT.take();
+        }
+    }
+}
+
+fn capture_begin_at(point: (i32, i32), displays: &[RECT], pos: Position) -> CaptureEvent {
+    display_util::edge_fraction(point, displays, pos)
+        .map_or(CaptureEvent::Begin, CaptureEvent::BeginAt)
+}
+
+fn release_pointer_at(pos: Position, fraction: u16) {
+    let edge = match pos {
+        Position::Left => Edge::Left,
+        Position::Right => Edge::Right,
+        Position::Top => Edge::Top,
+        Position::Bottom => Edge::Bottom,
+    };
+    let monitors = DISPLAYS.with_borrow_mut(|(displays, generation)| {
+        update_display_regions(displays, generation);
+        displays
+            .iter()
+            .map(|rect| Monitor {
+                left: rect.left,
+                top: rect.top,
+                right: rect.right,
+                bottom: rect.bottom,
+            })
+            .collect::<Vec<_>>()
+    });
+    if let Some((x, y)) = landing_point(&monitors, edge, fraction) {
+        match unsafe { SetPhysicalCursorPos(x, y) } {
+            Ok(()) => PREV_POS.set(Some((x, y))),
+            Err(error) => log::debug!("could not place returning pointer: {error}"),
         }
     }
 }
@@ -577,6 +619,7 @@ fn enumerate_displays(display_rects: &mut Vec<RECT>) {
             );
             if ret == FALSE {
                 log::warn!("no display mode");
+                continue;
             }
 
             let pos = dev_mode.Anonymous1.Anonymous2.dmPosition;

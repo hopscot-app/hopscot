@@ -29,8 +29,8 @@ impl Capture for WindowsInputCapture {
         Ok(())
     }
 
-    async fn release(&mut self) -> Result<(), CaptureError> {
-        self.event_thread.release_capture();
+    async fn release(&mut self, fraction: Option<u16>) -> Result<(), CaptureError> {
+        self.event_thread.release_capture(fraction);
         Ok(())
     }
 

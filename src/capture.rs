@@ -26,7 +26,7 @@ pub(crate) struct Capture {
 
 pub(crate) enum ICaptureEvent {
     /// a client was entered
-    CaptureBegin(CaptureHandle),
+    CaptureBegin(CaptureHandle, Option<u16>),
     /// capture disabled
     CaptureDisabled,
     /// capture disabled
@@ -382,13 +382,16 @@ impl CaptureTask {
                             self.state = State::Sending;
                         }
                         // client disconnected
-                        ProtoEvent::Leave(_) => {
+                        ProtoEvent::Leave(serial) => {
                             log::info!("releasing capture: left remote client device region");
                             if let Some(active_handle) = self.active_client {
                                 let pos = self.get_pos(active_handle);
                                 self.edge_guard.on_peer_returned(pos, Instant::now());
                             }
-                            self.release_capture(capture).await?;
+                            let fraction = ProtoEvent::return_position(serial)
+                                .filter(|_| self.active_client == Some(handle))
+                                .map(|value| offset_fraction(value, self.conn.get_offset(handle)));
+                            self.release_capture_at(capture, fraction).await?;
                         },
                         _ => {}
                     }
@@ -443,6 +446,10 @@ impl CaptureTask {
             return self.release_capture(capture).await;
         }
 
+        let fraction = match event {
+            CaptureEvent::BeginAt(fraction) => Some(fraction),
+            _ => None,
+        };
         let is_begin = matches!(event, CaptureEvent::Begin | CaptureEvent::BeginAt(_));
         if is_begin {
             let pos = self.get_pos(handle);
@@ -455,7 +462,7 @@ impl CaptureTask {
                 BeginDecision::ReturnToIncoming => {
                     let return_handle = self.enter_only_at(pos).unwrap_or(handle);
                     self.event_tx
-                        .send(ICaptureEvent::CaptureBegin(return_handle))
+                        .send(ICaptureEvent::CaptureBegin(return_handle, fraction))
                         .expect("channel closed");
                     if self.active_client.is_some() {
                         self.release_capture(capture).await?;
@@ -470,7 +477,7 @@ impl CaptureTask {
                 }
                 BeginDecision::AllowNormal => {
                     self.event_tx
-                        .send(ICaptureEvent::CaptureBegin(handle))
+                        .send(ICaptureEvent::CaptureBegin(handle, fraction))
                         .expect("channel closed");
                 }
             }
@@ -492,18 +499,11 @@ impl CaptureTask {
         if is_begin && Some(handle) != self.active_client {
             self.state = State::WaitingForAck;
             self.active_client.replace(handle);
-            self.entry_fraction = match event {
-                CaptureEvent::BeginAt(fraction) => Some(fraction),
-                _ => None,
-            };
+            self.entry_fraction = fraction;
             self.landing_fraction = self
                 .entry_fraction
                 .filter(|_| self.conn.supports_enter_at(handle))
-                .map(|fraction| {
-                    let normalized = f32::from(fraction) / f32::from(u16::MAX);
-                    let adjusted = (normalized - self.conn.get_offset(handle)).clamp(0.0, 1.0);
-                    (adjusted * f32::from(u16::MAX)).round() as u16
-                });
+                .map(|fraction| offset_fraction(fraction, -self.conn.get_offset(handle)));
             self.event_tx
                 .send(ICaptureEvent::ClientEntered(handle, self.entry_fraction))
                 .expect("channel closed");
@@ -540,6 +540,14 @@ impl CaptureTask {
     }
 
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
+        self.release_capture_at(capture, None).await
+    }
+
+    async fn release_capture_at(
+        &mut self,
+        capture: &mut InputCapture,
+        fraction: Option<u16>,
+    ) -> Result<(), CaptureError> {
         // If we have an active client, notify them we're leaving
         if let Some(handle) = self.active_client.take() {
             // Surface the leave to the service layer so it can fire
@@ -592,8 +600,13 @@ impl CaptureTask {
                 log::warn!("failed to send Leave to client {handle}: {e}");
             }
         }
-        capture.release().await
+        capture.release_at(fraction).await
     }
+}
+
+fn offset_fraction(fraction: u16, offset: f32) -> u16 {
+    let normalized = f32::from(fraction) / f32::from(u16::MAX);
+    ((normalized + offset).clamp(0.0, 1.0) * f32::from(u16::MAX)).round() as u16
 }
 
 thread_local! {
@@ -648,6 +661,13 @@ impl<T> Drop for DropGuard<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn return_applies_the_inverse_of_the_outgoing_alignment() {
+        let position = 30_000;
+        let outgoing = super::offset_fraction(position, -0.1);
+        assert!(super::offset_fraction(outgoing, 0.1).abs_diff(position) <= 1);
+    }
+
     use super::*;
 
     #[test]

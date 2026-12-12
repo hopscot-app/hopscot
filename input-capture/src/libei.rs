@@ -28,7 +28,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     rc::Rc,
-    sync::{Arc, LazyLock, Once},
+    sync::{Arc, LazyLock, Mutex, Once},
     task::{Context, Poll},
 };
 use tokio::{
@@ -81,13 +81,19 @@ enum LibeiNotifyEvent {
     Destroy(Position),
 }
 
+#[derive(Default)]
+struct ReleaseRequest {
+    signal: Notify,
+    fraction: Mutex<Option<u16>>,
+}
+
 #[allow(dead_code)]
 pub struct LibeiInputCapture {
     input_capture: Pin<Box<InputCapture>>,
     capture_task: JoinHandle<Result<(), CaptureError>>,
     event_rx: Receiver<(Position, CaptureEvent)>,
     notify_capture: Sender<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
+    notify_release: Arc<ReleaseRequest>,
     cancellation_token: CancellationToken,
     terminated: bool,
 }
@@ -343,7 +349,7 @@ impl LibeiInputCapture {
 
         let (event_tx, event_rx) = mpsc::channel(1);
         let (notify_capture, notify_rx) = mpsc::channel(1);
-        let notify_release = Arc::new(Notify::new());
+        let notify_release = Arc::new(ReleaseRequest::default());
 
         let cancellation_token = CancellationToken::new();
 
@@ -374,7 +380,7 @@ impl LibeiInputCapture {
 async fn do_capture(
     input_capture: *const InputCapture,
     mut capture_event: Receiver<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
+    notify_release: Arc<ReleaseRequest>,
     session: Option<(Session<InputCapture>, BitFlags<Capabilities>)>,
     event_tx: Sender<(Position, CaptureEvent)>,
     cancellation_token: CancellationToken,
@@ -475,7 +481,7 @@ async fn do_capture_session(
     event_tx: &Sender<(Position, CaptureEvent)>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
-    notify_release: &Notify,
+    notify_release: &ReleaseRequest,
     cancel: (CancellationToken, CancellationToken),
 ) -> Result<(), CaptureError> {
     let (cancel_session, cancel_update) = cancel;
@@ -556,26 +562,29 @@ async fn do_capture_session(
                     let fraction = barrier_rect
                         .and_then(|rect| activated.cursor_position().map(|cursor| edge_fraction(rect, pos, cursor)));
                     let begin = fraction.map_or(CaptureEvent::Begin, CaptureEvent::BeginAt);
+                    let requested_release = notify_release.signal.notified();
                     event_tx.send((pos, begin)).await.expect("no channel");
 
-                    tokio::select! {
-                        _ = notify_release.notified() => { /* capture release */
+                    let fraction = tokio::select! {
+                        _ = requested_release => {
                             log::debug!("release session requested");
+                            notify_release.fraction.lock().expect("release request").take()
                         },
                         _ = release_session.notified() => { /* release session */
                             log::debug!("ei devices changed");
                             ei_devices_changed = true;
+                            None
                         },
                         _ = cancel_session.cancelled() => { /* kill session notify */
                             log::debug!("session cancel requested");
                             break
                         },
-                    }
+                    };
 
-                    release_capture(input_capture, session, activated, pos, barrier_rect).await?;
+                    release_capture(input_capture, session, activated, pos, barrier_rect, fraction).await?;
 
                 }
-                _ = notify_release.notified() => { /* capture release -> we are not capturing anyway, so ignore */
+                _ = notify_release.signal.notified() => { /* capture release -> we are not capturing anyway, so ignore */
                     log::debug!("release session requested");
                 },
                 _ = release_session.notified() => { /* release session */
@@ -647,19 +656,42 @@ fn safe_release_position(
     }
 }
 
+fn point_on_barrier(
+    pos: Position,
+    (x1, y1, x2, y2): (i32, i32, i32, i32),
+    fraction: u16,
+) -> (f32, f32) {
+    let ratio = f32::from(fraction) / f32::from(u16::MAX);
+    match pos {
+        Position::Left | Position::Right => (x1 as f32, y1 as f32 + (y2 - y1) as f32 * ratio),
+        Position::Top | Position::Bottom => (x1 as f32 + (x2 - x1) as f32 * ratio, y1 as f32),
+    }
+}
+
 async fn release_capture(
     input_capture: &InputCapture,
     session: &Session<InputCapture>,
     activated: Activated,
     current_pos: Position,
     barrier: Option<(i32, i32, i32, i32)>,
+    fraction: Option<u16>,
 ) -> Result<(), CaptureError> {
     if let Some(activation_id) = activated.activation_id() {
         log::debug!("releasing input capture {activation_id}");
     }
-    let pos = activated
-        .cursor_position()
-        .expect("compositor did not report cursor position!");
+    let pos = fraction
+        .zip(barrier)
+        .map(|(fraction, barrier)| point_on_barrier(current_pos, barrier, fraction))
+        .or_else(|| activated.cursor_position());
+    let Some(pos) = pos else {
+        input_capture
+            .release(
+                session,
+                ReleaseOptions::default().set_activation_id(activated.activation_id()),
+            )
+            .await?;
+        return Ok(());
+    };
     log::debug!("client entered @ ({}, {})", pos.0, pos.1);
     // Clamp inside the screen past the activated barrier so fast overshoots
     // (e.g. KWin reporting x = -46.0) do not release behind the barrier.
@@ -768,8 +800,13 @@ impl LanMouseInputCapture for LibeiInputCapture {
         Ok(())
     }
 
-    async fn release(&mut self) -> Result<(), CaptureError> {
-        self.notify_release.notify_waiters();
+    async fn release(&mut self, fraction: Option<u16>) -> Result<(), CaptureError> {
+        *self
+            .notify_release
+            .fraction
+            .lock()
+            .expect("release request") = fraction;
+        self.notify_release.signal.notify_waiters();
         Ok(())
     }
 
@@ -813,6 +850,18 @@ impl Stream for LibeiInputCapture {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn release_projects_return_position_onto_the_active_barrier() {
+        use super::{Position, point_on_barrier, safe_release_position};
+
+        let left = (-100, 40, -100, 1040);
+        let point = point_on_barrier(Position::Left, left, u16::MAX);
+        assert_eq!(
+            safe_release_position(Position::Left, Some(left), point),
+            (-98.0, 1039.0)
+        );
+    }
+
     use super::*;
 
     #[test]

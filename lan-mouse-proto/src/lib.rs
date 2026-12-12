@@ -123,6 +123,18 @@ pub enum EventType {
 }
 
 impl ProtoEvent {
+    // Older peers release on any Leave serial. Reserve this prefix for an
+    // edge return coordinate while ordinary releases continue to send zero.
+    const RETURN_POSITION_TAG: u32 = 0x4853_0000;
+
+    pub fn leave_with_position(fraction: Option<u16>) -> Self {
+        Self::Leave(fraction.map_or(0, |value| Self::RETURN_POSITION_TAG | u32::from(value)))
+    }
+
+    pub fn return_position(serial: u32) -> Option<u16> {
+        (serial & 0xffff_0000 == Self::RETURN_POSITION_TAG).then_some(serial as u16)
+    }
+
     fn event_type(&self) -> EventType {
         match self {
             ProtoEvent::Input(e) => match e {
@@ -146,6 +158,24 @@ impl ProtoEvent {
             ProtoEvent::Capabilities(_) => EventType::Capabilities,
             ProtoEvent::EnterAt { .. } => EventType::EnterAt,
         }
+    }
+}
+
+#[cfg(test)]
+mod return_tests {
+    use super::ProtoEvent;
+
+    #[test]
+    fn positioned_return_keeps_the_existing_leave_frame() {
+        for fraction in [None, Some(0), Some(30_000), Some(u16::MAX)] {
+            let (bytes, len) = ProtoEvent::leave_with_position(fraction).into();
+            assert_eq!(len, 5);
+            let ProtoEvent::Leave(serial) = ProtoEvent::try_from(bytes).unwrap() else {
+                panic!("expected a Leave frame");
+            };
+            assert_eq!(ProtoEvent::return_position(serial), fraction);
+        }
+        assert_eq!(ProtoEvent::return_position(42), None);
     }
 }
 

@@ -83,7 +83,7 @@ pub(crate) enum EmulationEvent {
 
 enum EmulationRequest {
     Reenable,
-    Release(SocketAddr),
+    Release(SocketAddr, Option<u16>),
     ChangePort(u16),
     Terminate,
 }
@@ -110,9 +110,9 @@ impl Emulation {
         }
     }
 
-    pub(crate) fn send_leave_event(&self, addr: SocketAddr) {
+    pub(crate) fn send_leave_event(&self, addr: SocketAddr, fraction: Option<u16>) {
         self.request_tx
-            .send(EmulationRequest::Release(addr))
+            .send(EmulationRequest::Release(addr, fraction))
             .expect("channel closed");
     }
 
@@ -233,9 +233,9 @@ impl ListenTask {
                     // reenable emulation
                     EmulationRequest::Reenable => self.emulation_proxy.reenable(),
                     // notify the other end that we hit a barrier (should release capture)
-                    EmulationRequest::Release(addr) => {
+                    EmulationRequest::Release(addr, fraction) => {
                         active_entries.remove(&addr);
-                        self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                        self.listener.reply(addr, ProtoEvent::leave_with_position(fraction)).await;
                     }
                     EmulationRequest::ChangePort(port) => {
                         self.listener.request_port_change(port);

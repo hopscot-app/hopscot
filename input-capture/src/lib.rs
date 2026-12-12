@@ -170,8 +170,13 @@ impl InputCapture {
 
     /// release mouse
     pub async fn release(&mut self) -> Result<(), CaptureError> {
+        self.release_at(None).await
+    }
+
+    /// Release at a normalized position along the active edge, when supported.
+    pub async fn release_at(&mut self, fraction: Option<u16>) -> Result<(), CaptureError> {
         self.pressed_keys.clear();
-        self.capture.release().await
+        self.capture.release(fraction).await
     }
 
     /// Drain and return every key the capture has forwarded as
@@ -288,7 +293,7 @@ trait Capture: Stream<Item = Result<(Position, CaptureEvent), CaptureError>> + U
     async fn destroy(&mut self, pos: Position) -> Result<(), CaptureError>;
 
     /// release mouse
-    async fn release(&mut self) -> Result<(), CaptureError>;
+    async fn release(&mut self, fraction: Option<u16>) -> Result<(), CaptureError>;
 
     /// destroy the input capture
     async fn terminate(&mut self) -> Result<(), CaptureError>;

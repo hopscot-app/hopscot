@@ -581,7 +581,11 @@ impl Service {
                     );
                     self.incoming_controlling.remove(&addr);
                     self.capture.incoming_left(pos);
-                    self.emulation.send_leave_event(addr);
+                    #[cfg(windows)]
+                    let fraction = input_emulation::position_at_edge(emulation_edge(pos));
+                    #[cfg(not(windows))]
+                    let fraction = None;
+                    self.emulation.send_leave_event(addr, fraction);
                 }
             }
             EmulationEvent::PeerHello { addr, commit } => {
@@ -600,12 +604,13 @@ impl Service {
 
     fn handle_capture_event(&mut self, event: ICaptureEvent) {
         match event {
-            ICaptureEvent::CaptureBegin(handle) => {
+            ICaptureEvent::CaptureBegin(handle, fraction) => {
                 // we entered the capture zone for an incoming connection
                 // => notify it that its capture should be released
                 if let Some(incoming) = self.incoming_conn_info.get(&handle) {
-                    self.incoming_controlling.remove(&incoming.addr);
-                    self.emulation.send_leave_event(incoming.addr);
+                    let was_controlling = self.incoming_controlling.remove(&incoming.addr);
+                    let fraction = fraction.filter(|_| was_controlling);
+                    self.emulation.send_leave_event(incoming.addr, fraction);
                 }
             }
             ICaptureEvent::CaptureDisabled => {
@@ -731,13 +736,7 @@ impl Service {
     fn notify_crossing(&mut self, pos: Position, fraction: Option<u16>, entering: bool) {
         #[cfg(windows)]
         {
-            let edge = match pos {
-                Position::Left => input_emulation::Edge::Left,
-                Position::Right => input_emulation::Edge::Right,
-                Position::Top => input_emulation::Edge::Top,
-                Position::Bottom => input_emulation::Edge::Bottom,
-            };
-            input_emulation::flash_edge(edge, fraction);
+            input_emulation::flash_edge(emulation_edge(pos), fraction);
         }
         self.notify_frontend(FrontendEvent::DeviceCrossing {
             pos,
@@ -1016,5 +1015,15 @@ mod tests {
             0.0,
             start + Duration::from_millis(500),
         ));
+    }
+}
+
+#[cfg(windows)]
+fn emulation_edge(pos: Position) -> input_emulation::Edge {
+    match pos {
+        Position::Left => input_emulation::Edge::Left,
+        Position::Right => input_emulation::Edge::Right,
+        Position::Top => input_emulation::Edge::Top,
+        Position::Bottom => input_emulation::Edge::Bottom,
     }
 }

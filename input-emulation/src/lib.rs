@@ -11,7 +11,7 @@ pub use self::error::{EmulationCreationError, EmulationError, InputEmulationErro
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::flash_edge;
+pub use windows::{flash_edge, position_at_edge};
 
 #[cfg(x11)]
 mod x11;
@@ -34,13 +34,7 @@ mod error;
 
 pub type EmulationHandle = u64;
 
-#[derive(Clone, Copy, Debug)]
-pub enum Edge {
-    Left,
-    Right,
-    Top,
-    Bottom,
-}
+pub use input_event::screen_edge::Edge;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Backend {

@@ -42,7 +42,7 @@ impl Capture for DummyInputCapture {
         Ok(())
     }
 
-    async fn release(&mut self) -> Result<(), CaptureError> {
+    async fn release(&mut self, _fraction: Option<u16>) -> Result<(), CaptureError> {
         Ok(())
     }
 
