@@ -17,6 +17,7 @@ pub enum CrossingStyle {
     #[default]
     Aperture,
     Glow,
+    Beam,
     Off,
 }
 
@@ -58,13 +59,19 @@ impl Default for ApertureSettings {
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct GlowSettings {
+pub struct EdgeLightSettings {
     pub appearance: CrossingAppearance,
     pub width: f32,
     pub falloff: f32,
 }
 
-impl Default for GlowSettings {
+impl EdgeLightSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl Default for EdgeLightSettings {
     fn default() -> Self {
         Self {
             appearance: CrossingAppearance::default(),
@@ -79,7 +86,9 @@ impl Default for GlowSettings {
 pub struct CrossingPreset {
     pub style: CrossingStyle,
     pub aperture: ApertureSettings,
-    pub glow: GlowSettings,
+    pub glow: EdgeLightSettings,
+    #[serde(skip_serializing_if = "EdgeLightSettings::is_default")]
+    pub beam: EdgeLightSettings,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -112,9 +121,11 @@ impl CrossingPreset {
         self.aperture.appearance.bounded();
         self.aperture.size = bounded(self.aperture.size, 0.5, 1.5);
         self.aperture.outline = bounded(self.aperture.outline, 0.5, 2.0);
-        self.glow.appearance.bounded();
-        self.glow.width = bounded(self.glow.width, 0.5, 2.0);
-        self.glow.falloff = bounded(self.glow.falloff, 0.5, 2.0);
+        for edge_light in [&mut self.glow, &mut self.beam] {
+            edge_light.appearance.bounded();
+            edge_light.width = bounded(edge_light.width, 0.5, 2.0);
+            edge_light.falloff = bounded(edge_light.falloff, 0.5, 2.0);
+        }
         self
     }
 }
@@ -125,13 +136,14 @@ pub fn set_crossing_settings(settings: Option<CrossingSettings>) {
             CrossingMode::Shared => settings.shared,
             CrossingMode::Individual => settings.individual,
         },
-        None => {
-            let mut preset = CrossingPreset::default();
-            if std::env::var_os("HOPSCOT_CROSSING_EFFECT").is_some_and(|value| value == "glow") {
-                preset.style = CrossingStyle::Glow;
-            }
-            preset
-        }
+        None => CrossingPreset {
+            style: match std::env::var("HOPSCOT_CROSSING_EFFECT").as_deref() {
+                Ok("glow") => CrossingStyle::Glow,
+                Ok("beam") => CrossingStyle::Beam,
+                _ => CrossingStyle::Aperture,
+            },
+            ..Default::default()
+        },
     };
     *ACTIVE.write().expect("crossing settings lock") = preset.bounded();
 }

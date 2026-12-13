@@ -100,7 +100,7 @@ screen layout. Each control applies to the next animation.
 mode = "shared"          # shared or individual
 
 [crossing_effects.shared]
-style = "glow"           # aperture, glow, or off
+style = "glow"           # aperture, glow, beam, or off
 
 [crossing_effects.shared.glow]
 width = 1.25
@@ -121,8 +121,11 @@ color = [95, 212, 244]
 
 Each effect takes RGB channels from 0 to 255, brightness from 0 to 1, and a
 duration multiplier from 0.5 to 2. Aperture size is 0.5 to 1.5 and its outline is
-0.5 to 2. Glow width and falloff are 0.5 to 2. Omit a control to use its
-default. All multipliers default to 1. Glow still plays on departure only.
+0.5 to 2. Glow and Beam each have width and falloff from 0.5 to 2 and separate appearance
+settings. Omit a control to use its default. All multipliers default to 1. Glow
+and Beam play on departure only. Beam uses Beamer’s 600 ms comet run-off from
+the shared reference renderer. Pressure buildup is still pending. Update both
+peers before sharing a custom Beam preset.
 
 The laptop that runs `hopscot cli accept-pair` and displays the code owns the
 shared preset for that pairing. Pairing records the role against the verified

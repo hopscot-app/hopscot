@@ -38,9 +38,9 @@ Keep one active cursor handoff, with the existing emergency release chord.
 - [x] Add per-effect controls, Shared and Individual profiles, and sync from the
   pairing host. Build both platforms and test the settings model and source
   approval logic. Live sync and customized visuals remain to be checked.
-- [ ] Next port: Beam. Preserve its comet timing, edge profile and lack of a
-  normal edge-arrival effect. Give it its own adjustable width, falloff, color,
-  brightness and duration. Test the two desktop overlays before the next port.
+- [x] Port Beam's reference comet timing and edge profile, with adjustable
+  width, falloff, color, brightness and duration. It plays on departure.
+- [ ] Test Beam on both desktop overlays before the next port.
 - [ ] Add a pressure event model that observes input without delaying handoff.
   Test reset on abort, retreat and disconnect.
 - [ ] Inventory and port the remaining 31 crossing styles from pinned Beamer

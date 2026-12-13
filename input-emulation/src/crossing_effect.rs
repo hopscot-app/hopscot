@@ -202,8 +202,7 @@ impl Aperture {
     }
 }
 
-// Glow's reference departure profile is from core/effects.py at the pinned Beamer revision.
-// Its ten equally weighted bands add up to the inward falloff.
+// Glow and Beam reference departure profiles are from Beamer core/effects.py at revision 17edf467.
 pub(crate) struct CrossingEffect {
     aperture: Aperture,
     preset: CrossingPreset,
@@ -214,8 +213,9 @@ impl CrossingEffect {
         let preset = crossing_preset();
         let size = match preset.style {
             CrossingStyle::Off => return None,
-            CrossingStyle::Glow if !aperture.departing => return None,
+            CrossingStyle::Glow | CrossingStyle::Beam if !aperture.departing => return None,
             CrossingStyle::Glow => preset.glow.width,
+            CrossingStyle::Beam => preset.beam.width,
             CrossingStyle::Aperture => preset.aperture.size,
         };
         aperture.scale *= size;
@@ -223,19 +223,21 @@ impl CrossingEffect {
     }
 
     pub fn duration(&self) -> f32 {
-        if self.preset.style == CrossingStyle::Glow {
-            GLOW_DURATION * self.preset.glow.appearance.duration
-        } else {
-            DURATION * self.preset.aperture.appearance.duration
+        match self.preset.style {
+            CrossingStyle::Glow => GLOW_DURATION * self.preset.glow.appearance.duration,
+            CrossingStyle::Beam => BEAM_DURATION * self.preset.beam.appearance.duration,
+            _ => DURATION * self.preset.aperture.appearance.duration,
         }
     }
 
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
-        if self.preset.style != CrossingStyle::Glow {
-            return self.aperture.bounds(self.preset.aperture.outline);
-        }
+        let reach = match self.preset.style {
+            CrossingStyle::Glow => 1.0,
+            CrossingStyle::Beam => 0.45,
+            _ => return self.aperture.bounds(self.preset.aperture.outline),
+        };
         let d = self.aperture.display;
-        let depth = (36.0 * self.aperture.scale).ceil() as i32;
+        let depth = (36.0 * self.aperture.scale * reach).ceil() as i32;
         match self.aperture.edge {
             Edge::Left => (d.left, d.top, (d.left + depth).min(d.right), d.bottom),
             Edge::Right => ((d.right - depth).max(d.left), d.top, d.right, d.bottom),
@@ -245,6 +247,10 @@ impl CrossingEffect {
     }
 
     pub fn paint(&self, pixels: &mut [u32], elapsed: f32) {
+        if self.preset.style == CrossingStyle::Beam {
+            self.paint_beam(pixels, elapsed);
+            return;
+        }
         if self.preset.style != CrossingStyle::Glow {
             let settings = self.preset.aperture;
             self.aperture.paint(
@@ -301,9 +307,65 @@ impl CrossingEffect {
             }
         }
     }
+    fn paint_beam(&self, pixels: &mut [u32], elapsed: f32) {
+        let (left, top, right, bottom) = self.bounds();
+        let width = (right - left) as usize;
+        let height = (bottom - top) as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let settings = self.preset.beam;
+        let t = elapsed / settings.appearance.duration;
+        let flash = (1.0 - t / GLOW_DURATION).clamp(0.0, 1.0);
+        let finish = (1.0 - t / BEAM_DURATION).clamp(0.0, 1.0);
+        let centre = if self.aperture.reduced_motion {
+            0.95
+        } else {
+            0.95 + 1.3 * (1.0 - finish)
+        };
+        let base = flash.max(0.2);
+        // Beamer builds the comet gradient from 25 equally spaced stops along the wall.
+        let stops: [f32; 25] = std::array::from_fn(|i| {
+            let reach = (1.0 - (i as f32 / 24.0 - centre).abs() / 0.15).max(0.0);
+            flash.max(finish) * (base + (1.0 - base) * reach * reach)
+        });
+        let vertical = matches!(self.aperture.edge, Edge::Left | Edge::Right);
+        let (length, thickness) = if vertical {
+            (height, width)
+        } else {
+            (width, height)
+        };
+        let depth = 36.0 * self.aperture.scale;
+        let profile: Vec<_> = (0..thickness)
+            .map(|offset| {
+                let coverage = [(0.05, 0.75), (0.16, 0.30), (0.45, 0.12)]
+                    .into_iter()
+                    .map(|(reach, alpha)| (depth * reach - offset as f32).clamp(0.0, 1.0) * alpha)
+                    .sum::<f32>()
+                    .min(1.0);
+                coverage.powf(settings.falloff)
+            })
+            .collect();
+        for along in 0..length {
+            let at = (along as f32 + 0.5) * 24.0 / length as f32;
+            let stop = (at as usize).min(23);
+            let light = stops[stop] + (stops[stop + 1] - stops[stop]) * (at - stop as f32);
+            for (inward, &coverage) in profile.iter().enumerate() {
+                let index = match self.aperture.edge {
+                    Edge::Left => along * width + inward,
+                    Edge::Right => along * width + width - 1 - inward,
+                    Edge::Top => inward * width + along,
+                    Edge::Bottom => (height - 1 - inward) * width + along,
+                };
+                let alpha = light * coverage;
+                pixels[index] = pixel(settings.appearance, alpha, alpha);
+            }
+        }
+    }
 }
 
 const GLOW_DURATION: f32 = 0.18;
+const BEAM_DURATION: f32 = 0.6;
 
 pub(crate) fn select_display(
     monitors: &[Monitor],
@@ -339,6 +401,37 @@ pub(crate) fn select_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn beam_comet_leads_the_wall_light_and_clears_after_runoff() {
+        let effect = CrossingEffect {
+            aperture: Aperture {
+                display: Monitor {
+                    left: 0,
+                    top: 0,
+                    right: 800,
+                    bottom: 600,
+                },
+                point: (0, 300),
+                edge: Edge::Left,
+                departing: true,
+                reduced_motion: false,
+                dark: true,
+                scale: 1.0,
+            },
+            preset: CrossingPreset {
+                style: CrossingStyle::Beam,
+                ..Default::default()
+            },
+        };
+        let (_, _, width, height) = effect.bounds();
+        let mut pixels = vec![0; (width * height) as usize];
+        effect.paint(&mut pixels, 0.03);
+        assert!(pixels[590 * width as usize] > pixels[100 * width as usize]);
+        assert!(pixels[0] > pixels[10]);
+        effect.paint(&mut pixels, effect.duration());
+        assert!(pixels.iter().all(|&pixel| pixel == 0));
+    }
 
     #[test]
     fn glow_starts_on_the_selected_wall_and_fades_out() {
