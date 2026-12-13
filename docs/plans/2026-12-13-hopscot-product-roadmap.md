@@ -40,15 +40,14 @@ Keep one active cursor handoff, with the existing emergency release chord.
   approval logic. Live sync and customized visuals remain to be checked.
 - [x] Port Beam's reference comet timing and edge profile, with adjustable
   width, falloff, color, brightness and duration. It plays on departure.
-- [ ] Test Beam on both desktop overlays.
-- [x] Port Two Portals with linked blue and orange rims and separate saved controls.
-- [ ] Test Two Portals on both desktop overlays with the regular and reduced motion timelines.
+- [ ] Test Beam on both laptops.
 - [ ] Add a pressure event model that observes input without delaying handoff.
   Test reset on abort, retreat and disconnect.
-- [ ] Inventory and port the remaining 30 crossing styles from pinned Beamer
-  revision `17edf467`; track Ring and the two shortcut-only designs separately.
-  After each port, compare representative frames and timing to upstream, test
-  the relevant monitor edges, and check reduced motion, focus and click-through.
+- [x] Port Skin's retracting hairline and healing ripple from Beamer 1.5.21.
+- [ ] Verify Skin visually on both laptops. Film is next.
+- [ ] Port the remaining 14 crossing styles from the visible Beamer 1.5.21
+  catalog (tag `v1.5.21`, commit `e918475`). Compare representative frames and
+  timing to that release and test reduced motion, focus and click-through.
 - [ ] Record peak frame times at 1080p and 4K with default and largest settings.
   Fix Aperture’s 4K frame cost before declaring 60 Hz parity. Test Linux with
   and without XWayland and treat native Wayland rendering as its own milestone.
@@ -129,17 +128,14 @@ measurement before attributing any observed gap to a renderer or toolkit.
 
 ## Remaining effect catalog
 
-Track each crossing style independently at the pinned Beamer revision:
+Track the styles visible in Beamer 1.5.21, in gallery order:
 
-- [ ] Knock-out Burst, Bubble, Pipe Pop
-- [ ] Skin, Film, Rupture
+- [ ] Film, Rupture
 - [ ] Flint, Filings, Discharge
 - [ ] Rule, Gauge, Rangefinder
 - [ ] Crease, Pleat, Concertina
 - [ ] Thread, Weave, Jacquard
-- [ ] Swirl Gate, Rocket Spark, Rocket Wash, Rocket Blast
-- [ ] Ink Splat, Lightning Hop, Slingshot, Trapdoor, Charge Orb
-- [ ] Circuit Run, Shadow Handoff, Dissolve
 
-Ring is a switch arrival effect. Home Fold and Key Imprint are shortcut effects.
-They each need their own trigger and acceptance checks.
+The initial set is Glow, Beam, Aperture and Skin. Ring is a switch arrival
+effect and needs a separate trigger. Two Portals came from a newer source
+snapshot and is outside the 1.5.21 catalog.

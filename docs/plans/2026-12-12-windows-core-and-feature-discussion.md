@@ -151,28 +151,14 @@ followed by the Shared preset as UTF-8 TOML. Frames are capped at 1024 bytes.
 The peer must match the recorded role and the locally approved fingerprint.
 Older Hopscot peers skip the new design request.
 
-### Two Portals
+### Skin
 
-Select `style = "two_portals"` in the active Shared or Individual profile.
-Two Portals keeps Beamer’s 520 ms blue departure and 640 ms orange arrival,
-including the arrival overshoot, rim arcs, and reduced motion fade. Customize
-size (0.5–1.5), rim thickness (0.5–2), the separate RGB colors, brightness
-and duration:
+Select `style = "skin"` in the active Shared or Individual profile. Skin uses
+the Beamer 1.5.21 timing for the 450 ms departing tear, 600 ms healing edge and
+500 ms arrival ripple. The active profile's `skin` settings support `size`,
+`outline`, and the usual `appearance` controls for color, brightness and duration.
+The default is Signal cyan. Reduced motion holds the arrival bulge and ripple
+geometry still while they fade. The departure-side pressure buildup remains
+pending. [Pinned Skin source](https://github.com/kalkman-code/beamer/blob/e918475585904f76948df9cd4d8cee9bd6433d5b/core/fx_membrane.py)
 
-```toml
-[crossing_effects.shared.two_portals]
-size = 1.0
-rim = 1.0
-arrival_color = [217, 104, 22]
-
-[crossing_effects.shared.two_portals.appearance]
-color = [24, 123, 205]
-brightness = 1.0
-duration = 1.0
-```
-
-The Rust overlay uses an antialiased ellipse renderer in place of the upstream
-canvas Bézier rasterizer. It uses the dark cavity, with no live remote image.
-Departure starts at acknowledged handoff, so pressure and corner-specific
-departure triggers remain pending. Update both peers before syncing this
-style or its custom settings.
+Two Portals is retired. An existing preset selecting it falls back to Aperture.
