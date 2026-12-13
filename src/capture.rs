@@ -38,6 +38,8 @@ pub(crate) enum ICaptureEvent {
     /// either the remote client leaving its device region,
     /// a new device entering the screen or the release bind.
     ClientEntered(u64, Option<u16>),
+    ClientCrossed(Position, Option<u16>),
+    ClientReturned(Position, u16),
     /// The previously active client was left, i.e. capture
     /// was released for the given handle. Mirrors
     /// [`ICaptureEvent::ClientEntered`] for the leave side
@@ -377,9 +379,14 @@ impl CaptureTask {
 
                     match event {
                         // connection acknowlegded => set state to Sending
-                        ProtoEvent::Ack(_) => {
+                        ProtoEvent::Ack(_) if self.active_client == Some(handle) => {
                             log::info!("client {handle} acknowledged the connection!");
-                            self.state = State::Sending;
+                            if self.state != State::Sending {
+                                self.state = State::Sending;
+                                self.event_tx
+                                    .send(ICaptureEvent::ClientCrossed(self.get_pos(handle), self.entry_fraction))
+                                    .expect("channel closed");
+                            }
                         }
                         // client disconnected
                         ProtoEvent::Leave(serial) => {
@@ -392,6 +399,11 @@ impl CaptureTask {
                                 .filter(|_| self.active_client == Some(handle))
                                 .map(|value| offset_fraction(value, self.conn.get_offset(handle)));
                             self.release_capture_at(capture, fraction).await?;
+                            if let Some(fraction) = fraction {
+                                self.event_tx
+                                    .send(ICaptureEvent::ClientReturned(self.get_pos(handle), fraction))
+                                    .expect("channel closed");
+                            }
                         },
                         _ => {}
                     }

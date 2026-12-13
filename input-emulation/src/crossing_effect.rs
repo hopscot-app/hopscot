@@ -4,10 +4,19 @@
 // Boundary transforms and rim styling follow fx_instrument.py and fx_material.py at that revision.
 
 use crate::Edge;
+use crate::crossing_settings::{
+    CrossingAppearance, CrossingPreset, CrossingStyle, crossing_preset,
+};
 use input_event::screen_edge::{Monitor, landing_point};
 
 pub(crate) const DURATION: f32 = 0.62;
-const SIGNAL: [f32; 3] = [95.0, 212.0, 244.0];
+fn pixel(appearance: CrossingAppearance, colour: f32, alpha: f32) -> u32 {
+    let brightness = appearance.brightness;
+    let [r, g, b] = appearance
+        .color
+        .map(|c| (f32::from(c) * colour * brightness).round() as u32);
+    ((alpha * brightness * 255.0).round() as u32) << 24 | r << 16 | g << 8 | b
+}
 
 pub(crate) fn reference_scale(display: Monitor, pixel_ratio: f32) -> f32 {
     let short_side = (display.right - display.left).min(display.bottom - display.top) as f32;
@@ -26,14 +35,14 @@ pub(crate) struct Aperture {
 }
 
 impl Aperture {
-    pub fn bounds(self) -> (i32, i32, i32, i32) {
+    pub fn bounds(self, outline: f32) -> (i32, i32, i32, i32) {
         let (x, y) = self.point;
         let scale = self.scale;
         let vertical = matches!(self.edge, Edge::Left | Edge::Right);
         let d = self.display;
         // The largest span is 132 points. Leave room for the round keyline.
-        let along = (136.0 * scale).ceil() as i32;
-        let inward = (32.0 * scale).ceil() as i32;
+        let along = ((134.0 + 2.0 * outline) * scale).ceil() as i32;
+        let inward = ((30.0 + 2.0 * outline) * scale).ceil() as i32;
         let corner = (24.0 * scale).ceil() as i32;
         let corner_reach = along + inward;
         if let Some((right, bottom)) = self.corner(corner) {
@@ -135,8 +144,14 @@ impl Aperture {
     }
 
     /// Paint into a top-down, premultiplied BGRA surface.
-    pub fn paint(self, pixels: &mut [u32], seconds: f32) {
-        let (left, top, right, _) = self.bounds();
+    pub fn paint(
+        self,
+        pixels: &mut [u32],
+        seconds: f32,
+        appearance: CrossingAppearance,
+        outline: f32,
+    ) {
+        let (left, top, right, _) = self.bounds(outline);
         let width = (right - left) as usize;
         let fade = 1.0 - (seconds / DURATION).clamp(0.0, 1.0);
         if width == 0 || fade == 0.0 {
@@ -150,8 +165,8 @@ impl Aperture {
             let (dx, dy) = (bx - ax, by - ay);
             (ax, ay, bx, by, dx, dy, (dx * dx + dy * dy).recip())
         });
-        let stroke = self.scale * 0.7;
-        let halo = self.scale * 1.5;
+        let stroke = self.scale * 0.7 * outline;
+        let halo = stroke + self.scale * 0.8;
         for (i, pixel) in pixels.iter_mut().enumerate() {
             let (x, y) = (
                 left as f32 + (i % width) as f32 + 0.5,
@@ -182,8 +197,7 @@ impl Aperture {
             let rim = (stroke + 0.5 - distance).clamp(0.0, 1.0) * fade;
             let colour = rim + fill * (1.0 - keyline) * (1.0 - rim);
             let alpha = rim + (keyline + fill * (1.0 - keyline)) * (1.0 - rim);
-            let [r, g, b] = SIGNAL.map(|c| (c * colour).round() as u32);
-            *pixel = ((alpha * 255.0).round() as u32) << 24 | r << 16 | g << 8 | b;
+            *pixel = self::pixel(appearance, colour, alpha);
         }
     }
 }
@@ -192,26 +206,33 @@ impl Aperture {
 // Its ten equally weighted bands add up to the inward falloff.
 pub(crate) struct CrossingEffect {
     aperture: Aperture,
-    glow: bool,
+    preset: CrossingPreset,
 }
 
 impl CrossingEffect {
-    pub fn selected(aperture: Aperture) -> Option<Self> {
-        let glow = std::env::var_os("HOPSCOT_CROSSING_EFFECT").is_some_and(|v| v == "glow");
-        // Beamer's Glow has no edge arrival animation.
-        if glow && !aperture.departing {
-            return None;
-        }
-        Some(Self { aperture, glow })
+    pub fn selected(mut aperture: Aperture) -> Option<Self> {
+        let preset = crossing_preset();
+        let size = match preset.style {
+            CrossingStyle::Off => return None,
+            CrossingStyle::Glow if !aperture.departing => return None,
+            CrossingStyle::Glow => preset.glow.width,
+            CrossingStyle::Aperture => preset.aperture.size,
+        };
+        aperture.scale *= size;
+        Some(Self { aperture, preset })
     }
 
     pub fn duration(&self) -> f32 {
-        if self.glow { GLOW_DURATION } else { DURATION }
+        if self.preset.style == CrossingStyle::Glow {
+            GLOW_DURATION * self.preset.glow.appearance.duration
+        } else {
+            DURATION * self.preset.aperture.appearance.duration
+        }
     }
 
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
-        if !self.glow {
-            return self.aperture.bounds();
+        if self.preset.style != CrossingStyle::Glow {
+            return self.aperture.bounds(self.preset.aperture.outline);
         }
         let d = self.aperture.display;
         let depth = (36.0 * self.aperture.scale).ceil() as i32;
@@ -224,8 +245,14 @@ impl CrossingEffect {
     }
 
     pub fn paint(&self, pixels: &mut [u32], elapsed: f32) {
-        if !self.glow {
-            self.aperture.paint(pixels, elapsed);
+        if self.preset.style != CrossingStyle::Glow {
+            let settings = self.preset.aperture;
+            self.aperture.paint(
+                pixels,
+                elapsed / settings.appearance.duration,
+                settings.appearance,
+                settings.outline,
+            );
             return;
         }
         let (left, top, right, bottom) = self.bounds();
@@ -234,7 +261,7 @@ impl CrossingEffect {
         if width == 0 || height == 0 {
             return;
         }
-        let flash = (1.0 - elapsed / GLOW_DURATION).clamp(0.0, 1.0);
+        let flash = (1.0 - elapsed / self.duration()).clamp(0.0, 1.0);
         let depth = self.aperture.scale
             * 36.0
             * if self.aperture.reduced_motion {
@@ -246,9 +273,8 @@ impl CrossingEffect {
             let coverage = (1..=10)
                 .map(|band| (depth * band as f32 / 10.0 - offset as f32).clamp(0.0, 1.0))
                 .sum::<f32>();
-            let alpha = flash * coverage / 10.0;
-            let [r, g, b] = SIGNAL.map(|c| (c * alpha).round() as u32);
-            ((alpha * 255.0).round() as u32) << 24 | r << 16 | g << 8 | b
+            let alpha = flash * (coverage / 10.0).powf(self.preset.glow.falloff);
+            self::pixel(self.preset.glow.appearance, alpha, alpha)
         };
         match self.aperture.edge {
             Edge::Left | Edge::Right => {
@@ -331,7 +357,10 @@ mod tests {
                 dark: true,
                 scale: 1.0,
             },
-            glow: true,
+            preset: CrossingPreset {
+                style: CrossingStyle::Glow,
+                ..Default::default()
+            },
         };
         assert_eq!(effect.bounds(), (-36, 0, 0, 300));
         let mut pixels = vec![0; 36 * 300];
@@ -370,11 +399,11 @@ mod tests {
         assert!((arrive[0].1 - 266.625).abs() < 0.001);
         assert!((arrive[8].0 - 5.71875).abs() < 0.001);
         assert!(aperture.path(DURATION / 2.0)[0].1 > aperture.path(0.0)[0].1);
-        let (l, t, r, b) = aperture.bounds();
+        let (l, t, r, b) = aperture.bounds(1.0);
         let mut pixels = vec![0; ((r - l) * (b - t)) as usize];
-        aperture.paint(&mut pixels, 0.2);
+        aperture.paint(&mut pixels, 0.2, CrossingAppearance::default(), 1.0);
         assert!(pixels.iter().any(|&pixel| pixel != 0));
-        aperture.paint(&mut pixels, DURATION);
+        aperture.paint(&mut pixels, DURATION, CrossingAppearance::default(), 1.0);
         assert!(pixels.iter().all(|&pixel| pixel == 0));
     }
 
@@ -398,7 +427,7 @@ mod tests {
             scale: reference_scale(display, 1.0),
         };
         assert_eq!(aperture.path(0.05), aperture.path(0.5));
-        let (left, top, right, bottom) = aperture.bounds();
+        let (left, top, right, bottom) = aperture.bounds(1.0);
         assert!(left >= display.left && top >= display.top);
         assert_eq!(right, display.right);
         assert!(bottom <= display.bottom);

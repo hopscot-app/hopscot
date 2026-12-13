@@ -69,6 +69,8 @@ struct ConfigToml {
     cert_path: Option<PathBuf>,
     clients: Option<Vec<TomlClient>>,
     authorized_fingerprints: Option<HashMap<String, String>>,
+    crossing_effects: Option<input_emulation::CrossingSettings>,
+    crossing_effect_sync: Option<crate::design_sync::Policy>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -86,6 +88,12 @@ struct TomlClient {
 }
 
 impl ConfigToml {
+    fn without_crossing(mut self) -> Self {
+        self.crossing_effects = None;
+        self.crossing_effect_sync = None;
+        self
+    }
+
     fn new(path: &Path) -> Result<ConfigToml, ConfigError> {
         let config = fs::read_to_string(path)?;
         Ok(toml::from_str::<_>(&config)?)
@@ -430,7 +438,7 @@ impl Config {
         Ok(())
     }
 
-    pub async fn changed(&mut self) -> Result<(), notify::Error> {
+    pub async fn changed(&mut self) -> Result<bool, notify::Error> {
         loop {
             let event = self.watch_rx.recv().await.expect("channel closed");
             let event = event.expect("filesystem event");
@@ -441,9 +449,12 @@ impl Config {
                         | EventKind::Modify(ModifyKind::Data(_))
                         | EventKind::Remove(_)
                 )
-                && self.read_from_disk()?
             {
-                return Ok(());
+                let previous = self.config_toml.clone().unwrap_or_default();
+                if self.read_from_disk()? {
+                    let updated = self.config_toml.clone().unwrap_or_default();
+                    return Ok(previous.without_crossing() != updated.without_crossing());
+                }
             }
         }
     }
@@ -455,6 +466,19 @@ impl Config {
 
     pub fn config_path(&self) -> &Path {
         &self.config_path
+    }
+
+    pub fn crossing_settings(&self) -> Option<input_emulation::CrossingSettings> {
+        self.config_toml
+            .as_ref()
+            .and_then(|config| config.crossing_effects)
+    }
+
+    pub(crate) fn crossing_sync(&self) -> crate::design_sync::Policy {
+        self.config_toml
+            .as_ref()
+            .and_then(|config| config.crossing_effect_sync.clone())
+            .unwrap_or_default()
     }
 
     /// public key fingerprints authorized for connection
@@ -569,10 +593,15 @@ impl Config {
         &mut self,
         clients: Vec<ConfigClient>,
         fingerprints: HashMap<String, String>,
+        crossing_sync: crate::design_sync::Policy,
     ) -> Result<(), io::Error> {
         let old = self.config_toml.clone();
         self.set_clients(clients);
         self.set_authorized_keys(fingerprints);
+        self.config_toml
+            .as_mut()
+            .expect("config")
+            .crossing_effect_sync = Some(crossing_sync);
         if let Err(error) = self.write_back() {
             self.config_toml = old;
             return Err(error);
@@ -611,5 +640,40 @@ impl Config {
         })();
         let _ = self.watch();
         result
+    }
+}
+
+#[cfg(test)]
+mod crossing_settings_tests {
+    use super::*;
+    use input_emulation::{CrossingMode, CrossingStyle};
+
+    #[test]
+    fn crossing_profiles_round_trip_independently() {
+        let raw = r#"
+[crossing_effects.shared]
+style = "glow"
+
+[crossing_effects.shared.glow]
+width = 1.5
+falloff = 0.7
+
+[crossing_effects.shared.glow.appearance]
+color = [255, 140, 32]
+brightness = 0.75
+
+[crossing_effects.individual.aperture]
+size = 1.25
+outline = 1.5
+"#;
+        let config: ConfigToml = toml::from_str(raw).unwrap();
+        let settings = config.crossing_effects.unwrap();
+        assert_eq!(settings.mode, CrossingMode::Shared);
+        assert_eq!(settings.shared.style, CrossingStyle::Glow);
+        assert_eq!(settings.shared.glow.appearance.color, [255, 140, 32]);
+        assert_eq!(settings.individual.style, CrossingStyle::Aperture);
+        assert_eq!(settings.individual.aperture.size, 1.25);
+        let serialized = toml_edit::ser::to_string_pretty(&config).unwrap();
+        assert_eq!(toml::from_str::<ConfigToml>(&serialized).unwrap(), config);
     }
 }

@@ -1,0 +1,282 @@
+// Design frames use the existing authenticated DTLS link. Old peers skip these tags.
+use crate::crypto;
+use input_emulation::{CrossingMode, CrossingPreset, CrossingSettings, set_crossing_settings};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Arc, RwLock},
+    time::Instant,
+};
+use webrtc_dtls::conn::DTLSConn;
+use webrtc_util::Conn;
+
+pub const REQUEST: u8 = 0xd0;
+const PRESET: u8 = 0xd1;
+pub const MAX_FRAME: usize = 1024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PeerRole {
+    Owner,
+    Follower,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct Policy {
+    pub source: Option<String>,
+    pub share_with: Vec<String>,
+    roles: HashMap<String, PeerRole>,
+}
+
+impl Policy {
+    pub fn record_pairing(&mut self, fingerprint: &str, hosting: bool) {
+        let role = if hosting {
+            PeerRole::Follower
+        } else {
+            PeerRole::Owner
+        };
+        self.roles.insert(fingerprint.to_owned(), role);
+        // Re-pairing starts a new approval and may reverse ownership.
+        if self.source.as_deref() == Some(fingerprint) {
+            self.source = None;
+        }
+        self.share_with.retain(|recipient| recipient != fingerprint);
+    }
+}
+
+struct Design {
+    settings: Option<CrossingSettings>,
+    policy: Policy,
+    received: Option<CrossingPreset>,
+    authorized: Arc<RwLock<HashMap<String, String>>>,
+}
+
+static DESIGN: RwLock<Option<Design>> = RwLock::new(None);
+
+pub(crate) fn configure(
+    settings: Option<CrossingSettings>,
+    policy: Policy,
+    authorized: Arc<RwLock<HashMap<String, String>>>,
+) {
+    let mut current = DESIGN.write().expect("design sync lock");
+    let received = current
+        .as_ref()
+        .filter(|design| design.policy.source == policy.source)
+        .and_then(|design| design.received);
+    let design = Design {
+        settings: settings.or_else(|| (!policy.roles.is_empty()).then(CrossingSettings::default)),
+        policy,
+        received,
+        authorized,
+    };
+    design.apply();
+    *current = Some(design);
+}
+
+impl Design {
+    fn shared(&self) -> bool {
+        self.settings
+            .is_some_and(|settings| settings.mode == CrossingMode::Shared)
+    }
+
+    fn authorized(&self, fingerprint: &str) -> bool {
+        self.authorized
+            .read()
+            .expect("authorized keys lock")
+            .contains_key(fingerprint)
+    }
+
+    fn accepts_source(&self, fingerprint: &str) -> bool {
+        self.shared()
+            && self.policy.source.as_deref() == Some(fingerprint)
+            && self.policy.roles.get(fingerprint) == Some(&PeerRole::Owner)
+            && self.authorized(fingerprint)
+    }
+
+    fn apply(&self) {
+        let mut settings = self.settings;
+        if let Some(received) = self.received.filter(|_| {
+            self.policy
+                .source
+                .as_deref()
+                .is_some_and(|source| self.accepts_source(source))
+        }) {
+            if let Some(settings) = settings.as_mut() {
+                settings.shared = received;
+            }
+        }
+        set_crossing_settings(settings);
+    }
+}
+
+pub(crate) fn refresh() {
+    if let Some(design) = &mut *DESIGN.write().expect("design sync lock") {
+        if design
+            .policy
+            .source
+            .as_deref()
+            .is_some_and(|source| !design.authorized(source))
+        {
+            design.received = None;
+        }
+        design.apply();
+    }
+}
+
+pub(crate) async fn fingerprint(conn: &dyn Conn) -> Option<String> {
+    let dtls = conn.as_any().downcast_ref::<DTLSConn>()?;
+    let state = dtls.connection_state().await;
+    Some(crypto::generate_fingerprint(
+        state.peer_certificates.first()?,
+    ))
+}
+
+pub(crate) fn wants(fingerprint: &str) -> bool {
+    DESIGN
+        .read()
+        .expect("design sync lock")
+        .as_ref()
+        .is_some_and(|design| design.accepts_source(fingerprint))
+}
+
+pub(crate) fn reply(fingerprint: &str) -> Option<Vec<u8>> {
+    let current = DESIGN.read().expect("design sync lock");
+    let design = current.as_ref()?;
+    if !design.shared()
+        || design.policy.roles.get(fingerprint) != Some(&PeerRole::Follower)
+        || !design
+            .policy
+            .share_with
+            .iter()
+            .any(|allowed| allowed == fingerprint)
+        || !design.authorized(fingerprint)
+    {
+        return None;
+    }
+    let mut frame = vec![PRESET];
+    let text = toml::to_string(&design.settings?.shared.bounded()).ok()?;
+    if text.len() >= MAX_FRAME {
+        return None;
+    }
+    frame.extend(text.as_bytes());
+    Some(frame)
+}
+
+pub(crate) fn receive(fingerprint: &str, frame: &[u8]) -> bool {
+    let Some((&PRESET, body)) = frame.split_first() else {
+        return false;
+    };
+    if body.is_empty() || frame.len() > MAX_FRAME || !wants(fingerprint) {
+        return true;
+    }
+    let preset = std::str::from_utf8(body)
+        .ok()
+        .and_then(|text| toml::from_str::<CrossingPreset>(text).ok());
+    if let Some(preset) = preset {
+        let mut current = DESIGN.write().expect("design sync lock");
+        if let Some(design) = current.as_mut().filter(|d| d.accepts_source(fingerprint)) {
+            let preset = preset.bounded();
+            if design.received != Some(preset) {
+                design.received = Some(preset);
+                design.apply();
+            }
+        }
+    }
+    true
+}
+
+pub(crate) struct Link {
+    peer: Option<String>,
+    last_request: Option<Instant>,
+    last_reply: Option<Instant>,
+}
+
+impl Link {
+    pub async fn new(conn: &dyn Conn) -> Self {
+        Self {
+            peer: fingerprint(conn).await,
+            last_request: None,
+            last_reply: None,
+        }
+    }
+
+    pub async fn handle(&mut self, conn: &dyn Conn, frame: &[u8]) -> bool {
+        if frame == [REQUEST] {
+            if self
+                .last_reply
+                .is_none_or(|last| last.elapsed().as_secs() >= 1)
+            {
+                self.last_reply = Some(Instant::now());
+                if let Some(frame) = self.peer.as_deref().and_then(reply) {
+                    let _ = conn.send(&frame).await;
+                }
+            }
+            return true;
+        }
+        self.peer
+            .as_deref()
+            .is_some_and(|peer| receive(peer, frame))
+    }
+
+    pub async fn heartbeat(&mut self, conn: &dyn Conn) {
+        if self
+            .last_request
+            .is_none_or(|last| last.elapsed().as_secs() >= 5)
+            && self.peer.as_deref().is_some_and(wants)
+        {
+            self.last_request = Some(Instant::now());
+            let _ = conn.send(&[REQUEST]).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use input_emulation::CrossingStyle;
+
+    #[test]
+    fn shared_design_requires_explicit_approval_and_the_paired_source() {
+        let authorized = Arc::new(RwLock::new(HashMap::from([
+            ("source".into(), "Source".into()),
+            ("follower".into(), "Follower".into()),
+        ])));
+        let mut settings = CrossingSettings::default();
+        settings.shared.style = CrossingStyle::Glow;
+        settings.shared.glow.appearance.color = [255, 120, 0];
+        settings.shared.glow.appearance.brightness = 0.4;
+        configure(
+            Some(settings),
+            Policy {
+                source: None,
+                share_with: vec!["follower".into()],
+                roles: HashMap::from([("follower".into(), PeerRole::Follower)]),
+            },
+            authorized.clone(),
+        );
+        assert!(reply("source").is_none());
+        let frame = reply("follower").unwrap();
+        configure(
+            Some(CrossingSettings::default()),
+            Policy {
+                source: Some("source".into()),
+                share_with: vec![],
+                roles: HashMap::from([("source".into(), PeerRole::Owner)]),
+            },
+            authorized.clone(),
+        );
+        assert!(receive("follower", &frame));
+        assert!(DESIGN.read().unwrap().as_ref().unwrap().received.is_none());
+        assert!(receive("source", &[PRESET]));
+        assert!(DESIGN.read().unwrap().as_ref().unwrap().received.is_none());
+        assert!(receive("source", &frame));
+        assert_eq!(
+            DESIGN.read().unwrap().as_ref().unwrap().received,
+            Some(settings.shared)
+        );
+        authorized.write().unwrap().remove("source");
+        assert!(!wants("source"));
+        configure(None, Policy::default(), authorized);
+    }
+}

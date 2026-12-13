@@ -87,3 +87,63 @@ Plan onboarding, screen layout, recovery states, and tray workflows separately. 
 ## Verification status
 
 Cursor return passed on the Linux laptop and ThinkPad in both directions. Windows-to-Windows, elevated-window input, and plug-and-pair Ethernet still need physical validation. The hotspot is the already demonstrated path for Windows and Linux. Clipboard and file-transfer research has been received.
+
+### Crossing animation controls
+
+Hopscot keeps one custom preset per effect in each of its Shared and Individual
+profiles. The default profile is Shared and the default style is Aperture.
+Changing only the animation tables reloads the controls without rebuilding the
+screen layout. Each control applies to the next animation.
+
+```toml
+[crossing_effects]
+mode = "shared"          # shared or individual
+
+[crossing_effects.shared]
+style = "glow"           # aperture, glow, or off
+
+[crossing_effects.shared.glow]
+width = 1.25
+falloff = 0.8
+
+[crossing_effects.shared.glow.appearance]
+color = [255, 146, 40]
+brightness = 0.8
+duration = 1.0
+
+[crossing_effects.individual.aperture]
+size = 1.25
+outline = 1.0
+
+[crossing_effects.individual.aperture.appearance]
+color = [95, 212, 244]
+```
+
+Each effect takes RGB channels from 0 to 255, brightness from 0 to 1, and a
+duration multiplier from 0.5 to 2. Aperture size is 0.5 to 1.5 and its outline is
+0.5 to 2. Glow width and falloff are 0.5 to 2. Omit a control to use its
+default. All multipliers default to 1. Glow still plays on departure only.
+
+The laptop that runs `hopscot cli accept-pair` and displays the code owns the
+shared preset for that pairing. Pairing records the role against the verified
+peer fingerprint. To confirm sharing once, set `share_with` on the owner and
+`source` on the laptop that entered the code. Add these keys under the existing
+`[crossing_effect_sync]` table and keep its generated `roles` table:
+
+- Owner: `share_with = ["<fingerprint of the laptop that entered the code>"]`
+- Follower: `source = "<fingerprint of the laptop that displayed the code>"`
+
+Existing pairings need to pair again to record ownership for design sharing. The
+code host and follower must both run a build that supports design sync. A
+follower uses one confirmed source at a time. Either side can turn off sharing
+for itself by selecting Individual. Re-pairing clears the approval for that
+peer. Once a Hopscot link is established, the follower checks for changes on
+that authenticated link, roughly every five seconds. The received preset is
+kept in memory for the daemon session. On restart, the follower uses its local
+Shared preset until it reconnects to the owner. The Individual preset remains
+in the local config throughout.
+
+The DTLS link uses the single-byte design request `0xd0` and response `0xd1`
+followed by the Shared preset as UTF-8 TOML. Frames are capped at 1024 bytes.
+The peer must match the recorded role and the locally approved fingerprint.
+Older Hopscot peers skip the new design request.

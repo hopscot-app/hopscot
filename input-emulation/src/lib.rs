@@ -8,6 +8,12 @@ use input_event::{Event, KeyboardEvent};
 
 pub use self::error::{EmulationCreationError, EmulationError, InputEmulationError};
 
+mod crossing_settings;
+pub use crossing_settings::{
+    ApertureSettings, CrossingAppearance, CrossingMode, CrossingPreset, CrossingSettings,
+    CrossingStyle, GlowSettings, set_crossing_settings,
+};
+
 #[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
 mod crossing_effect;
 #[cfg(windows)]

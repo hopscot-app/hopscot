@@ -42,6 +42,7 @@ enum PairingUpdate {
     },
     Finished {
         id: u64,
+        hosting: bool,
         result: Result<PairedPeer, pairing::PairError>,
     },
 }
@@ -141,6 +142,12 @@ impl Service {
         let emulation_backend = config.emulation_backend().map(|b| b.into());
         let emulation = Emulation::new(emulation_backend, listener);
 
+        crate::design_sync::configure(
+            config.crossing_settings(),
+            config.crossing_sync(),
+            authorized_keys.clone(),
+        );
+
         // create dns resolver
         let resolver = DnsResolver::new()?;
 
@@ -199,7 +206,11 @@ impl Service {
                     let fingerprint = fingerprint.expect("channel closed");
                     self.notify_frontend(FrontendEvent::ConnectionAttempt { fingerprint });
                 }
-                _ = self.config.changed() => self.handle_config_change(),
+                change = self.config.changed() => match change {
+                    Ok(true) => self.handle_config_change(),
+                    Ok(false) => self.reload_crossing_settings(),
+                    Err(error) => log::warn!("could not reload config: {error}"),
+                },
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
             }
         }
@@ -315,6 +326,7 @@ impl Service {
         let cert = self.certificate.clone();
         let input_port = self.port;
         tokio::task::spawn_local(async move {
+            let hosting = matches!(request, PairingRequest::Host(_));
             let result = match request {
                 PairingRequest::Host(port) => {
                     pairing::host(
@@ -336,7 +348,11 @@ impl Service {
                     pairing::join(address, cert, input_port, code, cancel).await
                 }
             };
-            let _ = tx.send(PairingUpdate::Finished { id, result });
+            let _ = tx.send(PairingUpdate::Finished {
+                id,
+                hosting,
+                result,
+            });
         });
     }
 
@@ -357,7 +373,11 @@ impl Service {
                     });
                 }
             }
-            PairingUpdate::Finished { id, result } => {
+            PairingUpdate::Finished {
+                id,
+                hosting,
+                result,
+            } => {
                 let Some((active, cancel)) = &self.pairing else {
                     return;
                 };
@@ -372,14 +392,16 @@ impl Service {
                 self.pairing = None;
                 let result = result
                     .map_err(|e| e.to_string())
-                    .and_then(|peer| self.persist_pairing(peer));
+                    .and_then(|peer| self.persist_pairing(peer, hosting));
                 self.notify_frontend(FrontendEvent::PairingFinished { id, result });
             }
         }
     }
 
-    fn persist_pairing(&mut self, peer: PairedPeer) -> Result<SocketAddr, String> {
+    fn persist_pairing(&mut self, peer: PairedPeer, hosting: bool) -> Result<SocketAddr, String> {
         let mut keys = self.authorized_keys.read().expect("lock").clone();
+        let mut policy = self.config.crossing_sync();
+        policy.record_pairing(&peer.fingerprint, hosting);
         keys.entry(peer.fingerprint)
             .or_insert_with(|| peer.address.ip().to_string());
         let mut clients = self.client_configs();
@@ -403,9 +425,10 @@ impl Service {
         });
         clients.extend(new_client.iter().cloned());
         self.config
-            .save_pairing(clients, keys.clone())
+            .save_pairing(clients, keys.clone(), policy)
             .map_err(|error| format!("could not save the paired peer: {error}"))?;
         *self.authorized_keys.write().expect("lock") = keys.clone();
+        self.reload_crossing_settings();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
         if let Some(client) = new_client {
             let handle = self.client_manager.add_with_config(client);
@@ -463,7 +486,16 @@ impl Service {
             .write()
             .unwrap()
             .clone_from(&authorized_keys);
+        self.reload_crossing_settings();
         self.sync_frontend();
+    }
+
+    fn reload_crossing_settings(&self) {
+        crate::design_sync::configure(
+            self.config.crossing_settings(),
+            self.config.crossing_sync(),
+            self.authorized_keys.clone(),
+        );
     }
 
     async fn handle_frontend_pending(&mut self) {
@@ -585,6 +617,7 @@ impl Service {
                     let fraction = input_emulation::position_at_edge(emulation_edge(pos));
                     #[cfg(not(windows))]
                     let fraction = None;
+                    input_emulation::show_crossing(emulation_edge(pos), fraction, true);
                     self.emulation.send_leave_event(addr, fraction);
                 }
             }
@@ -610,6 +643,13 @@ impl Service {
                 if let Some(incoming) = self.incoming_conn_info.get(&handle) {
                     let was_controlling = self.incoming_controlling.remove(&incoming.addr);
                     let fraction = fraction.filter(|_| was_controlling);
+                    if was_controlling {
+                        input_emulation::show_crossing(
+                            emulation_edge(incoming.pos),
+                            fraction,
+                            true,
+                        );
+                    }
                     self.emulation.send_leave_event(incoming.addr, fraction);
                 }
             }
@@ -627,6 +667,12 @@ impl Service {
                     self.notify_crossing(config.pos, fraction, true);
                 }
                 self.spawn_hook_command(handle, HookKind::Enter);
+            }
+            ICaptureEvent::ClientCrossed(pos, fraction) => {
+                input_emulation::show_crossing(capture_edge(pos), fraction, true);
+            }
+            ICaptureEvent::ClientReturned(pos, fraction) => {
+                input_emulation::show_crossing(capture_edge(pos), Some(fraction), false);
             }
             ICaptureEvent::ClientLeft(handle, fraction) => {
                 log::info!("leaving client {handle} ...");
@@ -665,7 +711,6 @@ impl Service {
 
     fn sync_frontend(&mut self) {
         self.enumerate();
-                    input_emulation::show_crossing(emulation_edge(pos), fraction, true);
         self.notify_frontend(FrontendEvent::EmulationStatus(self.emulation_status));
         self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
         self.notify_frontend(FrontendEvent::PortChanged(self.port, None));
@@ -691,9 +736,6 @@ impl Service {
                 pos,
             },
         );
-                    if was_controlling {
-                        input_emulation::show_crossing(emulation_edge(incoming.pos), fraction, true);
-                    }
     }
 
     fn update_incoming(&mut self, addr: SocketAddr, pos: Position, fingerprint: String) {
@@ -712,12 +754,6 @@ impl Service {
             incoming.pos = pos;
             changed = true;
         }
-            ICaptureEvent::ClientCrossed(pos, fraction) => {
-                input_emulation::show_crossing(capture_edge(pos), fraction, true);
-            }
-            ICaptureEvent::ClientReturned(pos, fraction) => {
-                input_emulation::show_crossing(capture_edge(pos), Some(fraction), false);
-            }
         if changed {
             self.remove_incoming(addr);
             self.add_incoming(addr, pos, fingerprint.clone());
@@ -764,6 +800,7 @@ impl Service {
 
     fn remove_authorized_key(&mut self, fp: String) {
         self.authorized_keys.write().expect("lock").remove(&fp);
+        crate::design_sync::refresh();
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
     }

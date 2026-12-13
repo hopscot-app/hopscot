@@ -338,9 +338,18 @@ async fn receive_loop(
     tx: Sender<(ClientHandle, ProtoEvent)>,
     ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) {
-    let mut buf = [0u8; MAX_EVENT_SIZE];
-    while conn.recv(&mut buf).await.is_ok() {
-        match buf.try_into() {
+    let mut buf = [0u8; crate::design_sync::MAX_FRAME + 1];
+    let mut design = crate::design_sync::Link::new(conn.as_ref()).await;
+    while let Ok(len) = conn.recv(&mut buf).await {
+        if design.handle(conn.as_ref(), &buf[..len]).await {
+            continue;
+        }
+        if len == 0 || len > MAX_EVENT_SIZE {
+            continue;
+        }
+        let mut frame = [0u8; MAX_EVENT_SIZE];
+        frame[..len].copy_from_slice(&buf[..len]);
+        match frame.try_into() {
             Ok(event) => {
                 log::trace!("{addr} <==<==<== {event}");
                 match event {
@@ -348,6 +357,7 @@ async fn receive_loop(
                         client_manager.set_active_addr(handle, Some(addr));
                         client_manager.set_alive(handle, b);
                         ping_response.borrow_mut().insert(addr);
+                        design.heartbeat(conn.as_ref()).await;
                     }
                     ProtoEvent::Hello { commit } => {
                         client_manager.set_peer_commit(handle, Some(commit));

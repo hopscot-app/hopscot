@@ -1721,6 +1721,7 @@ dependencies = [
  "log",
  "once_cell",
  "reis",
+ "serde",
  "thiserror 2.0.18",
  "tokio",
  "wayland-client",

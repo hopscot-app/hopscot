@@ -223,11 +223,7 @@ impl LanMouseListener {
             .find(|(a, _)| *a == addr)
             .map(|(_, c)| c.clone())
         {
-            let conn: &DTLSConn = conn.as_any().downcast_ref().expect("dtls conn");
-            let certs = conn.connection_state().await.peer_certificates;
-            let cert = certs.first()?;
-            let fingerprint = crypto::generate_fingerprint(cert);
-            Some(fingerprint)
+            crate::design_sync::fingerprint(conn.as_ref()).await
         } else {
             None
         }
@@ -251,13 +247,26 @@ async fn read_loop(
     conn: ArcConn,
     dtls_tx: Sender<ListenEvent>,
 ) -> Result<(), Error> {
-    let mut b = [0u8; MAX_EVENT_SIZE];
-
-    while conn.recv(&mut b).await.is_ok() {
-        match b.try_into() {
-            Ok(event) => dtls_tx
-                .send(ListenEvent::Msg { event, addr })
-                .expect("channel closed"),
+    let mut b = [0u8; crate::design_sync::MAX_FRAME + 1];
+    let mut design = crate::design_sync::Link::new(conn.as_ref()).await;
+    while let Ok(len) = conn.recv(&mut b).await {
+        if design.handle(conn.as_ref(), &b[..len]).await {
+            continue;
+        }
+        if len == 0 || len > MAX_EVENT_SIZE {
+            continue;
+        }
+        let mut event = [0u8; MAX_EVENT_SIZE];
+        event[..len].copy_from_slice(&b[..len]);
+        match event.try_into() {
+            Ok(event) => {
+                dtls_tx
+                    .send(ListenEvent::Msg { event, addr })
+                    .expect("channel closed");
+                if matches!(event, ProtoEvent::Ping) {
+                    design.heartbeat(conn.as_ref()).await;
+                }
+            }
             Err(e) => {
                 // Skip the malformed/unknown datagram and keep
                 // listening. Each DTLS recv returns one full
