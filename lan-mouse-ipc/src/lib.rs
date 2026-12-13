@@ -264,10 +264,20 @@ pub struct TransferStatus {
     pub detail: Option<String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferReceiverState {
+    pub enabled: bool,
+    pub directory: Option<PathBuf>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FrontendEvent {
     ClipboardStatus(Result<ClipboardStatus, String>),
     FileTransfer(Result<Vec<TransferStatus>, String>),
+    TransferUpdated {
+        receiver: TransferReceiverState,
+        transfers: Vec<TransferStatus>,
+    },
     /// Reply to a capability query from this frontend connection.
     Capabilities(FrontendCapabilities),
     ManualPeerAdded(Result<(ClientHandle, ClientConfig, ClientState), String>),
@@ -344,6 +354,7 @@ pub enum FrontendRequest {
     GetClipboardStatus,
     SetClipboardPeer(Option<(String, SocketAddr)>),
     FileTransfer(TransferCommand),
+    GetTransferState,
     GetCapabilities,
     AddManualPeer {
         host: String,
@@ -457,4 +468,47 @@ pub fn is_service_running() -> bool {
 #[cfg(windows)]
 pub fn is_service_running() -> bool {
     std::net::TcpStream::connect("127.0.0.1:5252").is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transfer_state_ipc_round_trip() {
+        let req = FrontendRequest::GetTransferState;
+        let json = serde_json::to_string(&req).unwrap();
+        let decoded: FrontendRequest = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, req);
+
+        let event = FrontendEvent::TransferUpdated {
+            receiver: TransferReceiverState {
+                enabled: true,
+                directory: Some(PathBuf::from("/tmp/downloads")),
+            },
+            transfers: vec![TransferStatus {
+                id: "0123456789abcdef0123456789abcdef".into(),
+                peer: "peer-fp".into(),
+                state: TransferState::Incoming,
+                total: 1024,
+                received: 0,
+                files: 1,
+                names: vec!["notes.txt".into()],
+                detail: None,
+            }],
+        };
+        let json = serde_json::to_string(&event).unwrap();
+        let decoded: FrontendEvent = serde_json::from_str(&json).unwrap();
+        let FrontendEvent::TransferUpdated {
+            receiver,
+            transfers,
+        } = decoded
+        else {
+            panic!("expected TransferUpdated");
+        };
+        assert!(receiver.enabled);
+        assert_eq!(receiver.directory, Some(PathBuf::from("/tmp/downloads")));
+        assert_eq!(transfers.len(), 1);
+        assert_eq!(transfers[0].state, TransferState::Incoming);
+    }
 }

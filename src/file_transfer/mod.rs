@@ -11,7 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use lan_mouse_ipc::{TransferCommand, TransferState as State, TransferStatus as Status};
+use lan_mouse_ipc::{
+    TransferCommand, TransferReceiverState, TransferState as State, TransferStatus as Status,
+};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 use webrtc_dtls::crypto::Certificate;
@@ -30,6 +32,7 @@ struct Shared {
     certificate: Certificate,
     paired: Arc<RwLock<HashSet<String>>>,
     inner: Mutex<Transfers>,
+    updates: tokio::sync::watch::Sender<u64>,
 }
 
 #[derive(Default)]
@@ -62,28 +65,80 @@ struct Outgoing {
 
 impl FileTransfer {
     pub fn new(certificate: Certificate) -> Self {
+        let (updates, _) = tokio::sync::watch::channel(0);
         Self(Arc::new(Shared {
             certificate,
             paired: Default::default(),
             inner: Default::default(),
+            updates,
         }))
+    }
+
+    pub fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.0.updates.subscribe()
+    }
+
+    fn notify(&self) {
+        self.0
+            .updates
+            .send_modify(|version| *version = version.wrapping_add(1));
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn receiver_state(&self) -> TransferReceiverState {
+        let inner = self.0.inner.lock().expect("transfers");
+        receiver_state(&inner)
+    }
+
+    pub fn state(&self) -> (TransferReceiverState, Vec<Status>) {
+        let (receiver, statuses, expired) = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            let expired = expire_offers(&mut inner);
+            let receiver = receiver_state(&inner);
+            let mut statuses: Vec<_> = inner
+                .incoming
+                .values()
+                .map(|item| item.status.clone())
+                .collect();
+            if let Some(outgoing) = &inner.outgoing {
+                statuses.push(outgoing.status.clone());
+            }
+            statuses.sort_by(|a, b| a.id.cmp(&b.id));
+            (receiver, statuses, expired)
+        };
+        if expired {
+            self.notify();
+        }
+        (receiver, statuses)
     }
 
     pub fn set_peers(&self, paired: HashSet<String>) {
         *self.0.paired.write().expect("paired peers") = paired;
-        let mut inner = self.0.inner.lock().expect("transfers");
-        for transfer in inner.incoming.values_mut() {
-            if !self.is_paired(&transfer.status.peer) && !terminal(&transfer.status.state) {
-                transfer.cancel(State::Cancelled);
+        let changed = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            let mut changed = false;
+            for transfer in inner.incoming.values_mut() {
+                if !self.is_paired(&transfer.status.peer) && !terminal(&transfer.status.state) {
+                    let before = transfer.status.state;
+                    transfer.cancel(State::Cancelled);
+                    if transfer.status.state != before {
+                        changed = true;
+                    }
+                }
             }
-        }
-        if let Some(outgoing) = inner
-            .outgoing
-            .as_mut()
-            .filter(|job| !self.is_paired(&job.status.peer) && !terminal(&job.status.state))
-        {
-            outgoing.status.state = State::Cancelled;
-            outgoing.stop.cancel();
+            if let Some(outgoing) = inner
+                .outgoing
+                .as_mut()
+                .filter(|job| !self.is_paired(&job.status.peer) && !terminal(&job.status.state))
+            {
+                outgoing.status.state = State::Cancelled;
+                outgoing.stop.cancel();
+                changed = true;
+            }
+            changed
+        };
+        if changed {
+            self.notify();
         }
     }
 
@@ -122,6 +177,9 @@ impl FileTransfer {
     }
 
     async fn enable(&self, directory: PathBuf, port: u16) -> Result<(), String> {
+        if directory.as_os_str().is_empty() {
+            return Err("receive destination must be an existing directory".into());
+        }
         let generation = {
             let inner = self.0.inner.lock().expect("transfers");
             if inner.listener.is_some() {
@@ -157,173 +215,263 @@ impl FileTransfer {
             });
         }
         tokio::spawn(http::listen(self.clone(), listener, tls, stop));
+        self.notify();
         Ok(())
     }
 
     pub fn disable(&self) {
-        let mut inner = self.0.inner.lock().expect("transfers");
-        inner.listener_generation = inner.listener_generation.wrapping_add(1);
-        if let Some(listener) = inner.listener.take() {
-            listener.stop.cancel();
-        }
-        for transfer in inner
-            .incoming
-            .values_mut()
-            .filter(|item| !terminal(&item.status.state))
-        {
-            transfer.cancel(State::Cancelled);
+        let changed = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            inner.listener_generation = inner.listener_generation.wrapping_add(1);
+            let mut changed = false;
+            if let Some(listener) = inner.listener.take() {
+                listener.stop.cancel();
+                changed = true;
+            }
+            for transfer in inner
+                .incoming
+                .values_mut()
+                .filter(|item| !terminal(&item.status.state))
+            {
+                let before = transfer.status.state;
+                transfer.cancel(State::Cancelled);
+                if transfer.status.state != before {
+                    changed = true;
+                }
+            }
+            changed
+        };
+        if changed {
+            self.notify();
         }
     }
 
     pub fn shutdown(&self) {
         self.disable();
-        if let Some(outgoing) = self.0.inner.lock().expect("transfers").outgoing.as_ref() {
-            outgoing.stop.cancel();
+        let changed = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            if let Some(outgoing) = inner
+                .outgoing
+                .as_mut()
+                .filter(|job| !terminal(&job.status.state))
+            {
+                outgoing.status.state = State::Cancelled;
+                outgoing.stop.cancel();
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.notify();
         }
     }
 
     fn expire(&self) {
-        let mut inner = self.0.inner.lock().expect("transfers");
-        expire_offers(&mut inner);
+        let changed = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            expire_offers(&mut inner)
+        };
+        if changed {
+            self.notify();
+        }
     }
 
     fn list(&self) -> Vec<Status> {
-        let mut inner = self.0.inner.lock().expect("transfers");
-        expire_offers(&mut inner);
-        let mut statuses: Vec<_> = inner
-            .incoming
-            .values()
-            .map(|item| item.status.clone())
-            .collect();
-        if let Some(outgoing) = &inner.outgoing {
-            statuses.push(outgoing.status.clone());
-        }
-        statuses.sort_by(|a, b| a.id.cmp(&b.id));
-        statuses
+        self.state().1
     }
 
     fn offer(&self, peer: &str, manifest: Manifest) -> Result<Status, String> {
         manifest.validate()?;
-        let mut inner = self.0.inner.lock().expect("transfers");
-        expire_offers(&mut inner);
-        if !self.is_paired(peer) || inner.listener.is_none() {
-            return Err("receiving is disabled or peer is unauthorized".into());
-        }
-        while inner.incoming.len() >= HISTORY {
-            let Some(expired) = inner
-                .incoming
-                .values()
-                .filter(|item| terminal(&item.status.state))
-                .min_by_key(|item| item.expires)
-                .map(|item| item.status.id.clone())
-            else {
-                return Err("too many pending offers".into());
+        let (result, expired) = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            let expired = expire_offers(&mut inner);
+            let result = if !self.is_paired(peer) || inner.listener.is_none() {
+                Err("receiving is disabled or peer is unauthorized".into())
+            } else {
+                let mut overflow = false;
+                while inner.incoming.len() >= HISTORY {
+                    let Some(expired_id) = inner
+                        .incoming
+                        .values()
+                        .filter(|item| terminal(&item.status.state))
+                        .min_by_key(|item| item.expires)
+                        .map(|item| item.status.id.clone())
+                    else {
+                        overflow = true;
+                        break;
+                    };
+                    inner.incoming.remove(&expired_id);
+                }
+                if overflow {
+                    Err("too many pending offers".into())
+                } else {
+                    new_id().map(|id| {
+                        let mut status = new_status(id.clone(), peer.to_owned(), State::Incoming);
+                        status.total = manifest.entries.iter().map(|entry| entry.size).sum();
+                        status.names = manifest
+                            .entries
+                            .iter()
+                            .filter(|entry| !entry.path.contains('/'))
+                            .take(8)
+                            .map(|entry| entry.path.clone())
+                            .collect();
+                        status.files = manifest
+                            .entries
+                            .iter()
+                            .filter(|item| !item.directory)
+                            .count();
+                        inner.incoming.insert(
+                            id,
+                            Incoming {
+                                status: status.clone(),
+                                manifest,
+                                expires: Instant::now() + OFFER_LIFETIME,
+                                stage: None,
+                                finalizing: false,
+                                next: None,
+                                stop: CancellationToken::new(),
+                            },
+                        );
+                        status
+                    })
+                }
             };
-            inner.incoming.remove(&expired);
+            (result, expired)
+        };
+        if result.is_ok() || expired {
+            self.notify();
         }
-        let id = new_id()?;
-        let mut status = new_status(id.clone(), peer.to_owned(), State::Incoming);
-        status.total = manifest.entries.iter().map(|entry| entry.size).sum();
-        status.names = manifest
-            .entries
-            .iter()
-            .filter(|entry| !entry.path.contains('/'))
-            .take(8)
-            .map(|entry| entry.path.clone())
-            .collect();
-        status.files = manifest
-            .entries
-            .iter()
-            .filter(|item| !item.directory)
-            .count();
-        inner.incoming.insert(
-            id,
-            Incoming {
-                status: status.clone(),
-                manifest,
-                expires: Instant::now() + OFFER_LIFETIME,
-                stage: None,
-                finalizing: false,
-                next: None,
-                stop: CancellationToken::new(),
-            },
-        );
-        Ok(status)
+        result
     }
 
     fn remote_status(&self, peer: &str, id: &str) -> Result<Status, String> {
-        let mut inner = self.0.inner.lock().expect("transfers");
-        expire_offers(&mut inner);
-        let job = lookup(&mut inner, peer, id)?;
-        Ok(job.status.clone())
+        let (result, expired) = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            let expired = expire_offers(&mut inner);
+            let result = lookup(&mut inner, peer, id).map(|job| job.status.clone());
+            (result, expired)
+        };
+        if expired {
+            self.notify();
+        }
+        result
     }
 
     fn cancel_remote(&self, peer: &str, id: &str) -> Result<Status, String> {
-        let mut inner = self.0.inner.lock().expect("transfers");
-        let job = lookup(&mut inner, peer, id)?;
-        if !terminal(&job.status.state) && !job.finalizing {
-            job.cancel(State::Cancelled);
+        let (result, changed) = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            match lookup(&mut inner, peer, id) {
+                Ok(job) => {
+                    let mut changed = false;
+                    if !terminal(&job.status.state) && !job.finalizing {
+                        let before = job.status.state;
+                        job.cancel(State::Cancelled);
+                        changed = job.status.state != before;
+                    }
+                    (Ok(job.status.clone()), changed)
+                }
+                Err(err) => (Err(err), false),
+            }
+        };
+        if changed {
+            self.notify();
         }
-        Ok(job.status.clone())
+        result
     }
 
     async fn accept(&self, id: &str) -> Result<(), String> {
-        let (manifest, directory, peer) = {
+        let pre = {
             let mut inner = self.0.inner.lock().expect("transfers");
-            expire_offers(&mut inner);
-            let job = inner.incoming.get(id).ok_or("unknown offer")?;
-            if matches!(
-                job.status.state,
-                State::Accepted | State::Transferring | State::Completed
-            ) {
-                return Ok(());
-            }
-            if job.status.state != State::Incoming || !self.is_paired(&job.status.peer) {
-                return Err("this offer is no longer available".into());
-            }
-            if has_active_receiver(&inner) {
-                return Err("another incoming transfer is active".into());
-            }
-            let receiver = inner.listener.as_ref().ok_or("receiving is disabled")?;
-            (
-                job.manifest.clone(),
-                receiver.directory.clone(),
-                job.status.peer.clone(),
-            )
+            let expired = expire_offers(&mut inner);
+            let step: Result<_, String> = match inner.incoming.get(id) {
+                None => Err("unknown offer".into()),
+                Some(job)
+                    if matches!(
+                        job.status.state,
+                        State::Accepted | State::Transferring | State::Completed
+                    ) =>
+                {
+                    Ok(None)
+                }
+                Some(job)
+                    if job.status.state != State::Incoming || !self.is_paired(&job.status.peer) =>
+                {
+                    Err("this offer is no longer available".into())
+                }
+                Some(_) if has_active_receiver(&inner) => {
+                    Err("another incoming transfer is active".into())
+                }
+                Some(job) => match inner.listener.as_ref() {
+                    Some(receiver) => Ok(Some((
+                        job.manifest.clone(),
+                        receiver.directory.clone(),
+                        job.status.peer.clone(),
+                    ))),
+                    None => Err("receiving is disabled".into()),
+                },
+            };
+            (step, expired)
         };
-        let stage = tokio::task::spawn_blocking(move || Stage::new(&directory, &manifest))
-            .await
-            .map_err(|_| "staging task stopped".to_owned())??;
-        {
-            let mut inner = self.0.inner.lock().expect("transfers");
-            expire_offers(&mut inner);
-            if has_active_receiver(&inner) {
-                return Err("another incoming transfer is active".into());
-            }
-            let job = lookup(&mut inner, &peer, id)?;
-            if job.status.state != State::Incoming || !self.is_paired(&peer) {
-                return Err("this offer is no longer available".into());
-            }
-            job.expires = Instant::now() + UPLOAD_IDLE;
-            job.next = job
-                .manifest
-                .entries
-                .iter()
-                .position(|entry| !entry.directory);
-            if job.next.is_some() {
-                job.stage = Some(stage);
-                job.status.state = State::Accepted;
-                return Ok(());
-            }
-            job.begin_publish();
+        if pre.1 {
+            self.notify();
         }
-        self.publish(id, stage).await.map(|_| ())
+        let Some((manifest, directory, peer)) = pre.0? else {
+            return Ok(());
+        };
+        let mut stage = Some(
+            tokio::task::spawn_blocking(move || Stage::new(&directory, &manifest))
+                .await
+                .map_err(|_| "staging task stopped".to_owned())??,
+        );
+        let publish_stage = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            let expired = expire_offers(&mut inner);
+            let outcome = if has_active_receiver(&inner) {
+                Err("another incoming transfer is active".into())
+            } else {
+                match lookup(&mut inner, &peer, id) {
+                    Err(err) => Err(err),
+                    Ok(job) if job.status.state != State::Incoming || !self.is_paired(&peer) => {
+                        Err("this offer is no longer available".into())
+                    }
+                    Ok(job) => {
+                        job.expires = Instant::now() + UPLOAD_IDLE;
+                        job.next = job
+                            .manifest
+                            .entries
+                            .iter()
+                            .position(|entry| !entry.directory);
+                        if job.next.is_some() {
+                            job.stage = stage.take();
+                            job.status.state = State::Accepted;
+                            Ok(None)
+                        } else {
+                            job.begin_publish();
+                            Ok(stage.take())
+                        }
+                    }
+                }
+            };
+            (outcome, expired)
+        };
+        if let Some(unused_stage) = stage {
+            tokio::task::spawn_blocking(move || drop(unused_stage));
+        }
+        if publish_stage.0.is_ok() || publish_stage.1 {
+            self.notify();
+        }
+        if let Some(stage) = publish_stage.0? {
+            self.publish(id, stage).await.map(|_| ())
+        } else {
+            Ok(())
+        }
     }
 
     async fn publish(&self, id: &str, stage: Stage) -> Result<Status, String> {
         let service = self.clone();
         let id = id.to_owned();
-        tokio::task::spawn_blocking(move || {
+        let status = tokio::task::spawn_blocking(move || {
             let result = stage.publish();
             let mut inner = service.0.inner.lock().expect("transfers");
             let job = inner.incoming.get_mut(&id).expect("active transfer");
@@ -335,37 +483,47 @@ impl FileTransfer {
                     job.status.detail = Some("could not publish completed files".into());
                 }
             }
-            Ok(job.status.clone())
+            job.status.clone()
         })
         .await
-        .map_err(|_| "file publication stopped".to_owned())?
+        .map_err(|_| "file publication stopped".to_owned())?;
+        self.notify();
+        Ok(status)
     }
 
     fn set_decision(&self, id: &str, state: State) -> Result<(), String> {
-        let mut inner = self.0.inner.lock().expect("transfers");
-        if let Some(job) = inner.incoming.get_mut(id) {
-            if terminal(&job.status.state) {
-                return Ok(());
+        let (result, changed) = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            if let Some(job) = inner.incoming.get_mut(id) {
+                if terminal(&job.status.state) {
+                    (Ok(()), false)
+                } else if job.finalizing {
+                    (Err("transfer is being published".into()), false)
+                } else if state == State::Declined && job.status.state != State::Incoming {
+                    (Err("cancel an accepted transfer instead".into()), false)
+                } else {
+                    let before = job.status.state;
+                    job.cancel(state);
+                    (Ok(()), job.status.state != before)
+                }
+            } else if let Some(job) = inner.outgoing.as_mut().filter(|job| job.status.id == id) {
+                if state != State::Cancelled {
+                    (Err("only incoming offers can be declined".into()), false)
+                } else if !terminal(&job.status.state) {
+                    job.status.state = state;
+                    job.stop.cancel();
+                    (Ok(()), true)
+                } else {
+                    (Ok(()), false)
+                }
+            } else {
+                (Err("unknown transfer".into()), false)
             }
-            if job.finalizing {
-                return Err("transfer is being published".into());
-            }
-            if state == State::Declined && job.status.state != State::Incoming {
-                return Err("cancel an accepted transfer instead".into());
-            }
-            job.cancel(state);
-        } else if let Some(job) = inner.outgoing.as_mut().filter(|job| job.status.id == id) {
-            if state != State::Cancelled {
-                return Err("only incoming offers can be declined".into());
-            }
-            if !terminal(&job.status.state) {
-                job.status.state = state;
-                job.stop.cancel();
-            }
-        } else {
-            return Err("unknown transfer".into());
+        };
+        if changed {
+            self.notify();
         }
-        Ok(())
+        result
     }
 
     fn start_send(
@@ -398,6 +556,7 @@ impl FileTransfer {
                 stop: stop.clone(),
             });
         }
+        self.notify();
         let service = self.clone();
         tokio::spawn(async move {
             let result = http::send_files(&service, &id, &peer, address, paths, stop).await;
@@ -414,10 +573,29 @@ impl FileTransfer {
     }
 
     fn update_outgoing(&self, id: &str, update: impl FnOnce(&mut Status)) {
-        let mut inner = self.0.inner.lock().expect("transfers");
-        if let Some(job) = inner.outgoing.as_mut().filter(|job| job.status.id == id) {
-            update(&mut job.status);
+        let changed = {
+            let mut inner = self.0.inner.lock().expect("transfers");
+            if let Some(job) = inner.outgoing.as_mut().filter(|job| job.status.id == id) {
+                let before = job.status.clone();
+                update(&mut job.status);
+                job.status != before
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.notify();
         }
+    }
+}
+
+fn receiver_state(inner: &Transfers) -> TransferReceiverState {
+    TransferReceiverState {
+        enabled: inner.listener.is_some(),
+        directory: inner
+            .listener
+            .as_ref()
+            .map(|listener| listener.directory.clone()),
     }
 }
 
@@ -436,14 +614,17 @@ fn has_active_receiver(inner: &Transfers) -> bool {
         .any(|item| matches!(item.status.state, State::Accepted | State::Transferring))
 }
 
-fn expire_offers(inner: &mut Transfers) {
+fn expire_offers(inner: &mut Transfers) -> bool {
+    let now = Instant::now();
+    let mut changed = false;
     for job in inner.incoming.values_mut().filter(|job| {
-        matches!(job.status.state, State::Incoming | State::Accepted)
-            && job.expires <= Instant::now()
+        matches!(job.status.state, State::Incoming | State::Accepted) && job.expires <= now
     }) {
         job.cancel(State::Failed);
         job.status.detail = Some("transfer expired".into());
+        changed = true;
     }
+    changed
 }
 
 impl Incoming {

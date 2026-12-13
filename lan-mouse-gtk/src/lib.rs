@@ -304,6 +304,7 @@ fn build_ui(app: &Application) {
                     // This frontend does not send capability, clipboard, file-transfer, or manual-peer requests.
                     FrontendEvent::ClipboardStatus(_)
                     | FrontendEvent::FileTransfer(_)
+                    | FrontendEvent::TransferUpdated { .. }
                     | FrontendEvent::Capabilities(_)
                     | FrontendEvent::ManualPeerAdded(_)
                     | FrontendEvent::NoSuchClient(_) => {}

@@ -63,6 +63,7 @@ type TransferReply = (u64, Result<Vec<lan_mouse_ipc::TransferStatus>, String>);
 
 pub struct Service {
     file_transfer: crate::file_transfer::FileTransfer,
+    transfer_updates: tokio::sync::watch::Receiver<u64>,
     transfer_reply_tx: tokio::sync::mpsc::Sender<TransferReply>,
     transfer_reply_rx: tokio::sync::mpsc::Receiver<TransferReply>,
     transfer_jobs: std::sync::Arc<tokio::sync::Semaphore>,
@@ -170,8 +171,11 @@ impl Service {
         let port = config.port();
         let (pairing_tx, pairing_rx) = channel();
         let (transfer_reply_tx, transfer_reply_rx) = tokio::sync::mpsc::channel(8);
+        let file_transfer = crate::file_transfer::FileTransfer::new(cert.clone());
+        let transfer_updates = file_transfer.subscribe();
         let service = Self {
-            file_transfer: crate::file_transfer::FileTransfer::new(cert.clone()),
+            file_transfer,
+            transfer_updates,
             transfer_reply_tx,
             transfer_reply_rx,
             transfer_jobs: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
@@ -221,12 +225,17 @@ impl Service {
         let clipboard = self.clipboard.clone();
         let clipboard_worker = clipboard.run(self.certificate.clone());
         tokio::pin!(clipboard_worker);
+        self.transfer_updates.borrow_and_update();
         loop {
             tokio::select! {
                 _ = &mut clipboard_worker => unreachable!("clipboard driver exited"),
                 request = self.frontend_listener.next() => self.handle_frontend_request(request).await,
                 Some((client, result)) = self.transfer_reply_rx.recv() => {
                     let _ = self.frontend_listener.reply(client, FrontendEvent::FileTransfer(result)).await;
+                }
+                Ok(()) = self.transfer_updates.changed() => {
+                    let (receiver, transfers) = self.file_transfer.state();
+                    self.notify_frontend(FrontendEvent::TransferUpdated { receiver, transfers });
                 }
                 _ = self.frontend_event_pending.notified() => self.handle_frontend_pending().await,
                 event = self.emulation.event() => self.handle_emulation_event(event),
@@ -295,6 +304,21 @@ impl Service {
                             )
                             .await;
                     }
+                }
+            }
+            FrontendRequest::GetTransferState => {
+                if let Some(client) = client {
+                    let (receiver, transfers) = self.file_transfer.state();
+                    let _ = self
+                        .frontend_listener
+                        .reply(
+                            client,
+                            FrontendEvent::TransferUpdated {
+                                receiver,
+                                transfers,
+                            },
+                        )
+                        .await;
                 }
             }
             FrontendRequest::GetClipboardStatus | FrontendRequest::SetClipboardPeer(_) => {
@@ -945,6 +969,11 @@ impl Service {
         self.notify_frontend(FrontendEvent::PublicKeyFingerprint(
             self.public_key_fingerprint.clone(),
         ));
+        let (receiver, transfers) = self.file_transfer.state();
+        self.notify_frontend(FrontendEvent::TransferUpdated {
+            receiver,
+            transfers,
+        });
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
     }
@@ -1100,6 +1129,12 @@ impl Service {
     fn change_port(&mut self, port: u16) {
         if self.port != port {
             self.file_transfer.disable();
+            let (receiver, transfers) = self.file_transfer.state();
+            self.transfer_updates.borrow_and_update();
+            self.notify_frontend(FrontendEvent::TransferUpdated {
+                receiver,
+                transfers,
+            });
             self.emulation.request_port_change(port);
         } else {
             self.notify_frontend(FrontendEvent::PortChanged(self.port, None));

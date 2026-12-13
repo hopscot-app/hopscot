@@ -24,7 +24,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tokio_util::{io::ReaderStream, sync::CancellationToken};
 
 use super::{
-    FileTransfer, Manifest, OFFER_LIFETIME, Shared, State, Status, UPLOAD_IDLE, lookup,
+    FileTransfer, Manifest, OFFER_LIFETIME, State, Status, UPLOAD_IDLE, lookup,
     manifest::{MAX_MANIFEST_BYTES, open_source, scan},
     terminal, tls,
 };
@@ -150,24 +150,39 @@ async fn upload(
     length: u64,
     mut body: Incoming,
 ) -> Result<Status, String> {
-    let (stage, entry, initial, stop) = {
+    let pre = {
         let mut inner = service.0.inner.lock().expect("transfers");
-        super::expire_offers(&mut inner);
-        let job = lookup(&mut inner, peer, id)?;
-        if job.status.state != State::Accepted
-            || job.next != Some(index)
-            || !service.is_paired(peer)
-        {
-            return Err("file was not accepted".into());
-        }
-        let entry = job.manifest.entries[index].clone();
-        if entry.size != length {
-            return Err("file differs from manifest".into());
-        }
-        let stage = job.stage.take().ok_or("staging is not ready")?;
-        job.status.state = State::Transferring;
-        (stage, entry, job.status.received, job.stop.clone())
+        let expired = super::expire_offers(&mut inner);
+        let result = match lookup(&mut inner, peer, id) {
+            Err(err) => Err(err),
+            Ok(job)
+                if job.status.state != State::Accepted
+                    || job.next != Some(index)
+                    || !service.is_paired(peer) =>
+            {
+                Err("file was not accepted".into())
+            }
+            Ok(job) => {
+                let entry = job.manifest.entries[index].clone();
+                if entry.size != length {
+                    Err("file differs from manifest".into())
+                } else {
+                    match job.stage.take() {
+                        Some(stage) => {
+                            job.status.state = State::Transferring;
+                            Ok((stage, entry, job.status.received, job.stop.clone()))
+                        }
+                        None => Err("staging is not ready".into()),
+                    }
+                }
+            }
+        };
+        (result, expired)
     };
+    if pre.0.is_ok() || pre.1 {
+        service.notify();
+    }
+    let (stage, entry, initial, stop) = pre.0?;
     let mut lease = UploadLease {
         service,
         id,
@@ -180,7 +195,7 @@ async fn upload(
         .expect("upload stage")
         .file_path(&entry)?;
     let applied = upload_body(
-        &service.0, peer, id, &path, entry.size, initial, &stop, &mut body,
+        service, peer, id, &path, entry.size, initial, &stop, &mut body,
     )
     .await;
     applied?;
@@ -204,11 +219,15 @@ async fn upload(
             job.status.state = State::Accepted;
             job.expires = Instant::now() + UPLOAD_IDLE;
             job.stage = Some(stage);
-            return Ok(job.status.clone());
+            let status = job.status.clone();
+            drop(inner);
+            service.notify();
+            return Ok(status);
         }
         job.begin_publish();
         stage
     };
+    service.notify();
     service.publish(id, stage).await
 }
 
@@ -222,13 +241,24 @@ struct UploadLease<'a> {
 impl Drop for UploadLease<'_> {
     fn drop(&mut self) {
         if let Some(stage) = self.stage.take() {
-            let mut inner = self.service.0.inner.lock().expect("transfers");
-            if let Ok(job) = lookup(&mut inner, self.peer, self.id) {
-                if !terminal(&job.status.state) {
-                    job.cancel(State::Failed);
-                    job.status.detail =
-                        Some("upload interrupted, incomplete, or failed to write".into());
+            let changed = {
+                let mut inner = self.service.0.inner.lock().expect("transfers");
+                if let Ok(job) = lookup(&mut inner, self.peer, self.id) {
+                    if !terminal(&job.status.state) {
+                        let before = job.status.state;
+                        job.cancel(State::Failed);
+                        job.status.detail =
+                            Some("upload interrupted, incomplete, or failed to write".into());
+                        job.status.state != before
+                    } else {
+                        false
+                    }
+                } else {
+                    false
                 }
+            };
+            if changed {
+                self.service.notify();
             }
             tokio::task::spawn_blocking(move || drop(stage));
         }
@@ -236,7 +266,7 @@ impl Drop for UploadLease<'_> {
 }
 
 async fn upload_body(
-    shared: &Shared,
+    service: &FileTransfer,
     peer: &str,
     id: &str,
     path: &std::path::Path,
@@ -273,8 +303,11 @@ async fn upload_body(
             .await
             .map_err(|_| "could not write staging file")?;
         if received - reported >= PROGRESS_STEP {
-            let mut inner = shared.inner.lock().expect("transfers");
-            lookup(&mut inner, peer, id)?.status.received = initial + received;
+            {
+                let mut inner = service.0.inner.lock().expect("transfers");
+                lookup(&mut inner, peer, id)?.status.received = initial + received;
+            }
+            service.notify();
             reported = received;
         }
     }
@@ -306,7 +339,7 @@ fn error(code: StatusCode, text: &'static str) -> Response<Body> {
         .expect("valid response")
 }
 
-struct Client {
+pub(super) struct Client {
     tx: client::SendRequest<Body>,
     io: tokio::task::JoinHandle<()>,
 }
@@ -318,7 +351,7 @@ impl Drop for Client {
 }
 
 impl Client {
-    async fn connect(
+    pub(super) async fn connect(
         certificate: &super::Certificate,
         peer: &str,
         address: super::SocketAddr,
@@ -342,7 +375,7 @@ impl Client {
         Ok(Self { tx, io })
     }
 
-    async fn request(
+    pub(super) async fn request(
         &mut self,
         method: Method,
         path: &str,
@@ -479,6 +512,19 @@ async fn send_accepted(
                 sleep(Duration::from_millis(500)).await
             }
             _ => return Err("peer did not accept the offer in time".into()),
+        }
+    }
+    if sources.iter().all(Option::is_none) {
+        let publish_until = Instant::now() + UPLOAD_IDLE;
+        loop {
+            let offer = client.status(Method::GET, id).await?;
+            if terminal(&offer.state) {
+                return Ok(offer.state);
+            }
+            if Instant::now() >= publish_until {
+                return Err("peer did not confirm completed files".into());
+            }
+            sleep(Duration::from_millis(200)).await;
         }
     }
     let mut sent = 0;

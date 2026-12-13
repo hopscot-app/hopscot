@@ -17,6 +17,7 @@ Use two matching candidates and code-pair the devices first. Pass the other devi
 ```sh
 # Receiver
 hopscot cli transfer enable <existing-receive-directory>
+hopscot cli transfer status
 hopscot cli transfer list
 hopscot cli transfer accept <incoming-id>
 

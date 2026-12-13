@@ -260,7 +260,7 @@ impl HopscotApp {
 
     fn handle_event(&mut self, event: FrontendEvent, ctx: &egui::Context) {
         match event {
-            FrontendEvent::FileTransfer(_) => {}
+            FrontendEvent::FileTransfer(_) | FrontendEvent::TransferUpdated { .. } => {}
             FrontendEvent::Capabilities(capabilities) => {
                 self.capabilities = capabilities;
                 if capabilities.clipboard_sync {

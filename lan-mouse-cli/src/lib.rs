@@ -9,8 +9,9 @@ use std::{
 use thiserror::Error;
 
 use lan_mouse_ipc::{
-    AsyncFrontendEventReader, ClientHandle, ConnectionError, DEFAULT_PAIRING_PORT, FrontendEvent,
-    FrontendRequest, IpcError, Position, TransferCommand, connect_async, pairing_request_id,
+    ClientHandle, ConnectionError, DEFAULT_PAIRING_PORT, FrontendEvent, FrontendRequest, IpcError,
+    Position, TransferCommand, TransferReceiverState, TransferStatus, connect_async,
+    pairing_request_id,
 };
 
 #[derive(Debug, Error)]
@@ -140,6 +141,8 @@ enum TransferArgs {
         #[arg(required = true, num_args = 1..)]
         paths: Vec<PathBuf>,
     },
+    /// Show receiver state and local transfers
+    Status,
     /// Show local transfer status and progress
     List,
     /// Accept an incoming offer
@@ -173,7 +176,7 @@ impl TransferArgs {
                     .map(absolute_path)
                     .collect::<Result<_, _>>()?,
             },
-            Self::List => TransferCommand::List,
+            Self::List | Self::Status => TransferCommand::List,
             Self::Accept { id } => TransferCommand::Accept { id },
             Self::Decline { id } => TransferCommand::Decline { id },
             Self::Cancel { id } => TransferCommand::Cancel { id },
@@ -211,9 +214,95 @@ mod tests {
         assert!(paths[0].ends_with("first file"));
         assert!(paths[1].ends_with("folder"));
     }
+
+    #[test]
+    fn transfer_status_and_control_commands_parse() {
+        for (args, expected) in [
+            (
+                vec!["hopscot-cli", "transfer", "status"],
+                TransferArgs::Status,
+            ),
+            (vec!["hopscot-cli", "transfer", "list"], TransferArgs::List),
+            (
+                vec!["hopscot-cli", "transfer", "disable"],
+                TransferArgs::Disable,
+            ),
+            (
+                vec!["hopscot-cli", "transfer", "accept", "abc"],
+                TransferArgs::Accept { id: "abc".into() },
+            ),
+            (
+                vec!["hopscot-cli", "transfer", "decline", "abc"],
+                TransferArgs::Decline { id: "abc".into() },
+            ),
+            (
+                vec!["hopscot-cli", "transfer", "cancel", "abc"],
+                TransferArgs::Cancel { id: "abc".into() },
+            ),
+        ] {
+            let cli = CliArgs::try_parse_from(args).unwrap();
+            assert_eq!(cli.command, CliSubcommand::Transfer { command: expected });
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_reply_ignores_unsolicited_transfer_updated() {
+        let status = TransferStatus {
+            id: "0123456789abcdef0123456789abcdef".into(),
+            peer: "peer".into(),
+            state: lan_mouse_ipc::TransferState::Incoming,
+            total: 42,
+            received: 0,
+            files: 1,
+            names: vec!["notes.txt".into()],
+            detail: None,
+        };
+        let mut events = futures::stream::iter([
+            Ok(FrontendEvent::TransferUpdated {
+                receiver: TransferReceiverState {
+                    enabled: true,
+                    directory: Some(PathBuf::from("/tmp")),
+                },
+                transfers: vec![],
+            }),
+            Ok(FrontendEvent::FileTransfer(Ok(vec![status.clone()]))),
+        ]);
+        let reply = read_transfer_reply(&mut events).await.unwrap();
+        assert_eq!(reply, vec![status]);
+    }
+
+    #[tokio::test]
+    async fn transfer_state_and_drain_sync_handle_transfer_updated() {
+        let receiver_state = TransferReceiverState {
+            enabled: true,
+            directory: Some(PathBuf::from("/tmp/rx")),
+        };
+        let mut events = futures::stream::iter([Ok(FrontendEvent::TransferUpdated {
+            receiver: receiver_state.clone(),
+            transfers: vec![],
+        })]);
+        let (receiver, transfers) = read_transfer_state(&mut events).await.unwrap();
+        assert_eq!(receiver, receiver_state);
+        assert!(transfers.is_empty());
+
+        let mut sync_events = futures::stream::iter([
+            Ok(FrontendEvent::PublicKeyFingerprint("local-fp".into())),
+            Ok(FrontendEvent::TransferUpdated {
+                receiver: receiver_state,
+                transfers: vec![],
+            }),
+            Ok(FrontendEvent::AuthorizedUpdated(Default::default())),
+        ]);
+        let fp = drain_sync(&mut sync_events).await.unwrap();
+        assert_eq!(fp.as_deref(), Some("local-fp"));
+        assert!(sync_events.next().await.is_none());
+    }
 }
 
-async fn drain_sync(rx: &mut AsyncFrontendEventReader) -> Result<Option<String>, CliError> {
+async fn drain_sync<S>(rx: &mut S) -> Result<Option<String>, CliError>
+where
+    S: futures::Stream<Item = Result<FrontendEvent, IpcError>> + Unpin,
+{
     let mut fingerprint = None;
     tokio::time::timeout(Duration::from_secs(2), async {
         while let Some(event) = rx.next().await {
@@ -229,11 +318,85 @@ async fn drain_sync(rx: &mut AsyncFrontendEventReader) -> Result<Option<String>,
     .map_err(|_| CliError::ResponseTimeout)?
 }
 
-async fn finish_pairing(
+async fn read_transfer_reply<S>(rx: &mut S) -> Result<Vec<TransferStatus>, CliError>
+where
+    S: futures::Stream<Item = Result<FrontendEvent, IpcError>> + Unpin,
+{
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.next().await {
+            match event? {
+                FrontendEvent::TransferUpdated { .. } => continue,
+                FrontendEvent::FileTransfer(result) => {
+                    return result.map_err(CliError::FileTransfer);
+                }
+                _ => {}
+            }
+        }
+        Err(CliError::ResponseTimeout)
+    })
+    .await
+    .map_err(|_| CliError::ResponseTimeout)?
+}
+
+async fn read_transfer_state<S>(
+    rx: &mut S,
+) -> Result<(TransferReceiverState, Vec<TransferStatus>), CliError>
+where
+    S: futures::Stream<Item = Result<FrontendEvent, IpcError>> + Unpin,
+{
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(event) = rx.next().await {
+            match event? {
+                FrontendEvent::TransferUpdated {
+                    receiver,
+                    transfers,
+                } => return Ok((receiver, transfers)),
+                _ => {}
+            }
+        }
+        Err(CliError::ResponseTimeout)
+    })
+    .await
+    .map_err(|_| CliError::ResponseTimeout)?
+}
+
+fn print_transfers(transfers: Vec<TransferStatus>, empty_message: &str) {
+    if transfers.is_empty() {
+        println!("{empty_message}");
+    }
+    for transfer in transfers {
+        println!(
+            "{}  {:?}  {}/{} bytes  {} files  peer {}",
+            transfer.id.escape_default(),
+            transfer.state,
+            transfer.received,
+            transfer.total,
+            transfer.files,
+            transfer.peer.escape_default()
+        );
+        if !transfer.names.is_empty() {
+            let names = transfer
+                .names
+                .iter()
+                .map(|name| format!("\"{}\"", name.escape_default()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("  {names}");
+        }
+        if let Some(detail) = transfer.detail {
+            println!("  {}", detail.escape_default());
+        }
+    }
+}
+
+async fn finish_pairing<S>(
     id: u64,
-    rx: &mut AsyncFrontendEventReader,
+    rx: &mut S,
     tx: &mut lan_mouse_ipc::AsyncFrontendRequestWriter,
-) -> Result<(), CliError> {
+) -> Result<(), CliError>
+where
+    S: futures::Stream<Item = Result<FrontendEvent, IpcError>> + Unpin,
+{
     let events = async {
         while let Some(event) = rx.next().await {
             match event? {
@@ -319,53 +482,30 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
             .map_err(|_| CliError::ResponseTimeout)??;
         }
         CliSubcommand::Transfer { command } => {
-            let request = command.into_request()?;
-            let listing = request == TransferCommand::List;
-            tx.request(FrontendRequest::FileTransfer(request)).await?;
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while let Some(event) = rx.next().await {
-                    if let FrontendEvent::FileTransfer(result) = event? {
-                        let transfers = result.map_err(CliError::FileTransfer)?;
-                        if transfers.is_empty() {
-                            println!(
-                                "{}",
-                                if listing {
-                                    "No file transfers."
-                                } else {
-                                    "File transfer request accepted."
-                                }
-                            );
-                        }
-                        for transfer in transfers {
-                            println!(
-                                "{}  {:?}  {}/{} bytes  {} files  peer {}",
-                                transfer.id.escape_default(),
-                                transfer.state,
-                                transfer.received,
-                                transfer.total,
-                                transfer.files,
-                                transfer.peer.escape_default()
-                            );
-                            if !transfer.names.is_empty() {
-                                let names = transfer
-                                    .names
-                                    .iter()
-                                    .map(|name| format!("\"{}\"", name.escape_default()))
-                                    .collect::<Vec<_>>()
-                                    .join(", ");
-                                println!("  {names}");
-                            }
-                            if let Some(detail) = transfer.detail {
-                                println!("  {}", detail.escape_default());
-                            }
-                        }
-                        return Ok(());
+            if matches!(command, TransferArgs::Status) {
+                tx.request(FrontendRequest::GetTransferState).await?;
+                let (receiver, transfers) = read_transfer_state(&mut rx).await?;
+                match receiver.directory {
+                    Some(dir) if receiver.enabled => {
+                        println!("Receiving: enabled ({})", dir.display());
                     }
+                    _ => println!("Receiving: disabled"),
                 }
-                Err(CliError::ResponseTimeout)
-            })
-            .await
-            .map_err(|_| CliError::ResponseTimeout)??;
+                print_transfers(transfers, "No file transfers.");
+            } else {
+                let request = command.into_request()?;
+                let listing = request == TransferCommand::List;
+                tx.request(FrontendRequest::FileTransfer(request)).await?;
+                let transfers = read_transfer_reply(&mut rx).await?;
+                print_transfers(
+                    transfers,
+                    if listing {
+                        "No file transfers."
+                    } else {
+                        "File transfer request accepted."
+                    },
+                );
+            }
         }
         CliSubcommand::AcceptPair { port } => {
             let id = pairing_request_id();
