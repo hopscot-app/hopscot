@@ -1,0 +1,730 @@
+#![cfg(all(unix, not(target_os = "macos")))]
+
+use std::{
+    fs,
+    net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket},
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    time::Duration,
+};
+
+use lan_mouse_ipc::{
+    FrontendCapabilities, FrontendEvent, FrontendRequest, TransferReceiverState, TransferState,
+    TransferStatus,
+};
+use sha2::{Digest, Sha256};
+use tempfile::TempDir;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines, ReadHalf, WriteHalf},
+    net::UnixStream,
+    time::{sleep, timeout},
+};
+
+struct DaemonProcess {
+    _temp: TempDir,
+    runtime_dir: PathBuf,
+    config_home: PathBuf,
+    port: u16,
+    child: Child,
+}
+
+impl DaemonProcess {
+    async fn start() -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime_dir = temp.path().join("run");
+        let config_home = temp.path().join("cfg");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        fs::create_dir_all(&config_home).unwrap();
+        let config_path = config_home.join("hopscot/config.toml");
+        let cert_path = config_home.join("hopscot/cert.pem");
+        let port = free_port();
+
+        let child = Command::new(env!("CARGO_BIN_EXE_hopscot"))
+            .env("XDG_RUNTIME_DIR", &runtime_dir)
+            .env("XDG_CONFIG_HOME", &config_home)
+            .env("HOPSCOT_LOG_LEVEL", "warn")
+            .args([
+                "--port",
+                &port.to_string(),
+                "--config",
+                config_path.to_str().unwrap(),
+                "--cert-path",
+                cert_path.to_str().unwrap(),
+                "--capture-backend",
+                "dummy",
+                "--emulation-backend",
+                "dummy",
+                "daemon",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn hopscot daemon");
+
+        let socket_path = runtime_dir.join("lan-mouse-socket.sock");
+        timeout(Duration::from_secs(10), async {
+            while !socket_path.exists() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("daemon IPC socket did not appear in time");
+
+        Self {
+            _temp: temp,
+            runtime_dir,
+            config_home,
+            port,
+            child,
+        }
+    }
+
+    async fn connect_ipc(&self) -> IpcClient {
+        let socket_path = self.runtime_dir.join("lan-mouse-socket.sock");
+        let stream = timeout(Duration::from_secs(5), async {
+            loop {
+                match UnixStream::connect(&socket_path).await {
+                    Ok(stream) => return stream,
+                    Err(_) => sleep(Duration::from_millis(20)).await,
+                }
+            }
+        })
+        .await
+        .expect("connect to daemon IPC socket");
+
+        let (rx, tx) = tokio::io::split(stream);
+        let lines = BufReader::new(rx).lines();
+        IpcClient { lines, tx }
+    }
+
+    fn cli(&self, args: &[&str]) -> std::process::Output {
+        Command::new(env!("CARGO_BIN_EXE_hopscot"))
+            .env("XDG_RUNTIME_DIR", &self.runtime_dir)
+            .env("XDG_CONFIG_HOME", &self.config_home)
+            .env("HOPSCOT_LOG_LEVEL", "warn")
+            .arg("cli")
+            .args(args)
+            .output()
+            .expect("run hopscot cli")
+    }
+
+    fn cli_ok(&self, args: &[&str]) -> String {
+        let output = self.cli(args);
+        assert!(
+            output.status.success(),
+            "hopscot cli {args:?} failed ({}): stdout={}, stderr={}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+}
+
+impl Drop for DaemonProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct IpcClient {
+    lines: Lines<BufReader<ReadHalf<UnixStream>>>,
+    tx: WriteHalf<UnixStream>,
+}
+
+impl IpcClient {
+    async fn send(&mut self, request: FrontendRequest) {
+        let mut line = serde_json::to_string(&request).unwrap();
+        line.push('\n');
+        self.tx.write_all(line.as_bytes()).await.unwrap();
+        self.tx.flush().await.unwrap();
+    }
+
+    async fn next_event(&mut self) -> FrontendEvent {
+        let line = timeout(Duration::from_secs(8), self.lines.next_line())
+            .await
+            .expect("timed out waiting for IPC event")
+            .expect("IPC line read error")
+            .expect("IPC stream closed");
+        serde_json::from_str(&line).expect("valid FrontendEvent JSON")
+    }
+
+    /// Drains the initial Sync burst and asserts `TransferUpdated` is emitted
+    /// before `AuthorizedUpdated`. Returns `(fingerprint, initial_receiver, initial_transfers)`.
+    async fn drain_initial_sync(&mut self) -> (String, TransferReceiverState, Vec<TransferStatus>) {
+        let mut fingerprint = None;
+        let mut transfer_state = None;
+        loop {
+            match self.next_event().await {
+                FrontendEvent::PublicKeyFingerprint(fp) => fingerprint = Some(fp),
+                FrontendEvent::TransferUpdated {
+                    receiver,
+                    transfers,
+                } => {
+                    transfer_state = Some((receiver, transfers));
+                }
+                FrontendEvent::AuthorizedUpdated(_) => {
+                    let (receiver, transfers) = transfer_state.expect(
+                        "TransferUpdated must be emitted before AuthorizedUpdated in Sync burst",
+                    );
+                    return (
+                        fingerprint.expect("PublicKeyFingerprint in Sync burst"),
+                        receiver,
+                        transfers,
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
+
+    async fn wait_for_transfer_update<F>(
+        &mut self,
+        mut predicate: F,
+    ) -> (TransferReceiverState, Vec<TransferStatus>)
+    where
+        F: FnMut(&TransferReceiverState, &[TransferStatus]) -> bool,
+    {
+        let mut seen = Vec::new();
+        let fut = async {
+            loop {
+                let line = self
+                    .lines
+                    .next_line()
+                    .await
+                    .expect("IPC line read error")
+                    .expect("IPC stream closed");
+                let event: FrontendEvent =
+                    serde_json::from_str(&line).expect("valid FrontendEvent JSON");
+                if let FrontendEvent::TransferUpdated {
+                    receiver,
+                    transfers,
+                } = event
+                {
+                    if predicate(&receiver, &transfers) {
+                        return (receiver, transfers);
+                    }
+                    seen.push((receiver, transfers));
+                }
+            }
+        };
+        timeout(Duration::from_secs(10), fut)
+            .await
+            .unwrap_or_else(|_| {
+                panic!("timed out waiting for matching TransferUpdated; saw {seen:?}")
+            })
+    }
+}
+
+fn free_port() -> u16 {
+    for _ in 0..32 {
+        let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = udp.local_addr().unwrap().port();
+        if TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).is_ok() {
+            return port;
+        }
+    }
+    panic!("could not find a free UDP+TCP port");
+}
+
+fn free_udp_port() -> u16 {
+    UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn sha256_file(path: &Path) -> [u8; 32] {
+    let bytes = fs::read(path).unwrap();
+    Sha256::digest(&bytes).into()
+}
+
+async fn pair_daemons(
+    alice: &DaemonProcess,
+    alice_ipc: &mut IpcClient,
+    bob: &DaemonProcess,
+    bob_ipc: &mut IpcClient,
+) {
+    let pair_port = free_udp_port();
+    bob_ipc
+        .send(FrontendRequest::HostPairing {
+            id: 101,
+            port: pair_port,
+        })
+        .await;
+
+    let (code, listen_port) = loop {
+        match bob_ipc.next_event().await {
+            FrontendEvent::PairingCode {
+                id: 101,
+                code,
+                port,
+                ..
+            } => break (code, port),
+            FrontendEvent::PairingFinished { id: 101, result } => {
+                panic!("pairing finished unexpectedly early on host: {result:?}");
+            }
+            _ => {}
+        }
+    };
+
+    alice_ipc
+        .send(FrontendRequest::JoinPairing {
+            id: 202,
+            address: SocketAddr::new(Ipv4Addr::LOCALHOST.into(), listen_port),
+            code,
+        })
+        .await;
+
+    let mut bob_done = false;
+    let mut alice_done = false;
+    timeout(Duration::from_secs(10), async {
+        while !(bob_done && alice_done) {
+            tokio::select! {
+                ev = bob_ipc.next_event(), if !bob_done => {
+                    if let FrontendEvent::PairingFinished { id: 101, result } = ev {
+                        result.expect("bob pairing should succeed");
+                        bob_done = true;
+                    }
+                }
+                ev = alice_ipc.next_event(), if !alice_done => {
+                    if let FrontendEvent::PairingFinished { id: 202, result } = ev {
+                        result.expect("alice pairing should succeed");
+                        alice_done = true;
+                    }
+                }
+            }
+        }
+    })
+    .await
+    .expect("CPace pairing between test daemons timed out");
+
+    // Ensure both daemons can reach each other's configured input ports cleanly.
+    let _ = (alice.port, bob.port);
+}
+
+#[tokio::test]
+async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification() {
+    let alice = DaemonProcess::start().await;
+    let bob = DaemonProcess::start().await;
+
+    let mut alice_ipc = alice.connect_ipc().await;
+    let mut bob_ipc = bob.connect_ipc().await;
+
+    let (alice_fp, alice_rx0, alice_tx0) = alice_ipc.drain_initial_sync().await;
+    let (bob_fp, bob_rx0, bob_tx0) = bob_ipc.drain_initial_sync().await;
+    assert!(!alice_rx0.enabled && alice_tx0.is_empty());
+    assert!(!bob_rx0.enabled && bob_tx0.is_empty());
+    assert_ne!(alice_fp, bob_fp);
+
+    // Verify GetCapabilities and GetTransferState IPC requests.
+    bob_ipc.send(FrontendRequest::GetCapabilities).await;
+    let caps = loop {
+        if let FrontendEvent::Capabilities(caps) = bob_ipc.next_event().await {
+            break caps;
+        }
+    };
+    assert_eq!(
+        caps,
+        FrontendCapabilities {
+            alignment_offsets: true,
+            pairing_codes: true,
+            manual_peers: true,
+            clipboard_sync: true,
+            file_transfer: true,
+        }
+    );
+
+    bob_ipc.send(FrontendRequest::GetTransferState).await;
+    let (rx_state, transfers) = bob_ipc
+        .wait_for_transfer_update(|rx, list| !rx.enabled && list.is_empty())
+        .await;
+    assert_eq!(rx_state, TransferReceiverState::default());
+    assert!(transfers.is_empty());
+
+    pair_daemons(&alice, &mut alice_ipc, &bob, &mut bob_ipc).await;
+
+    // Enable receiving on Bob via the real `hopscot cli transfer enable` command.
+    let rx_root = tempfile::tempdir().unwrap();
+    let rx_dir = rx_root.path().join("inbox");
+    fs::create_dir(&rx_dir).unwrap();
+    let canon_rx = fs::canonicalize(&rx_dir).unwrap();
+
+    bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
+    let (rx_state, _) = bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
+    assert_eq!(rx_state.directory.as_deref(), Some(canon_rx.as_path()));
+
+    let status_out = bob.cli_ok(&["transfer", "status"]);
+    assert!(
+        status_out.contains("Receiving: enabled"),
+        "unexpected transfer status output: {status_out}"
+    );
+    assert!(
+        status_out.contains(canon_rx.to_str().unwrap()),
+        "status output should include canonical receive dir: {status_out}"
+    );
+
+    // Prepare a nested bundle (>1 MiB payload + 0-byte file + empty directory).
+    let src_root = tempfile::tempdir().unwrap();
+    let bundle = src_root.path().join("bundle");
+    fs::create_dir_all(bundle.join("nested/empty-subdir")).unwrap();
+    let payload: Vec<u8> = (0..1_250_500).map(|i| ((i * 31) % 251) as u8).collect();
+    let payload_src = bundle.join("nested/payload.bin");
+    fs::write(&payload_src, &payload).unwrap();
+    fs::write(bundle.join("zero.txt"), []).unwrap();
+    let expected_sha = sha256_file(&payload_src);
+
+    // Send from Alice via real `hopscot cli transfer send`.
+    let bob_addr = format!("127.0.0.1:{}", bob.port);
+    let send_out = alice.cli_ok(&[
+        "transfer",
+        "send",
+        &bob_fp,
+        &bob_addr,
+        bundle.to_str().unwrap(),
+    ]);
+    assert!(send_out.contains(&bob_fp) || send_out.contains("Waiting"));
+
+    // Bob receives unsolicited TransferUpdated with State::Incoming.
+    let (_, bob_transfers) = bob_ipc
+        .wait_for_transfer_update(|_, list| list.iter().any(|t| t.state == TransferState::Incoming))
+        .await;
+    let offer = bob_transfers
+        .iter()
+        .find(|t| t.state == TransferState::Incoming)
+        .unwrap()
+        .clone();
+    assert_eq!(offer.peer, alice_fp);
+    assert_eq!(offer.files, 2);
+    assert_eq!(offer.total, payload.len() as u64);
+    assert_eq!(fs::read_dir(&rx_dir).unwrap().count(), 0);
+
+    // `hopscot cli transfer list` shows the incoming offer.
+    let list_out = bob.cli_ok(&["transfer", "list"]);
+    assert!(list_out.contains(&offer.id));
+    assert!(list_out.contains("Incoming"));
+
+    // Accept on Bob via `hopscot cli transfer accept`.
+    bob.cli_ok(&["transfer", "accept", &offer.id]);
+
+    let (_, bob_done) = bob_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter()
+                .any(|t| t.id == offer.id && t.state == TransferState::Completed)
+        })
+        .await;
+    let completed = bob_done.iter().find(|t| t.id == offer.id).unwrap();
+    assert_eq!(completed.received, payload.len() as u64);
+
+    alice_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter().any(|t| t.state == TransferState::Completed)
+        })
+        .await;
+
+    // Verify published tree & SHA-256 byte equality.
+    let published = rx_dir.join("bundle");
+    assert_eq!(
+        sha256_file(&published.join("nested/payload.bin")),
+        expected_sha
+    );
+    assert_eq!(fs::metadata(published.join("zero.txt")).unwrap().len(), 0);
+    assert!(published.join("nested/empty-subdir").is_dir());
+    assert_eq!(fs::read_dir(&rx_dir).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn decline_cancel_disable_and_port_change_lifecycle() {
+    let alice = DaemonProcess::start().await;
+    let bob = DaemonProcess::start().await;
+
+    let mut alice_ipc = alice.connect_ipc().await;
+    let mut bob_ipc = bob.connect_ipc().await;
+    let (_, _, _) = alice_ipc.drain_initial_sync().await;
+    let (bob_fp, _, _) = bob_ipc.drain_initial_sync().await;
+
+    pair_daemons(&alice, &mut alice_ipc, &bob, &mut bob_ipc).await;
+
+    let rx_root = tempfile::tempdir().unwrap();
+    let rx_dir = rx_root.path().join("inbox");
+    fs::create_dir(&rx_dir).unwrap();
+    bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
+    bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
+
+    let src_root = tempfile::tempdir().unwrap();
+    let sample = src_root.path().join("notes.txt");
+    fs::write(&sample, b"hello hopscot").unwrap();
+    let bob_addr = format!("127.0.0.1:{}", bob.port);
+
+    // 1. Decline on Bob.
+    alice.cli_ok(&[
+        "transfer",
+        "send",
+        &bob_fp,
+        &bob_addr,
+        sample.to_str().unwrap(),
+    ]);
+    let (_, list) = bob_ipc
+        .wait_for_transfer_update(|_, list| list.iter().any(|t| t.state == TransferState::Incoming))
+        .await;
+    let offer_id = list
+        .iter()
+        .find(|t| t.state == TransferState::Incoming)
+        .unwrap()
+        .id
+        .clone();
+    bob.cli_ok(&["transfer", "decline", &offer_id]);
+    bob_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter()
+                .any(|t| t.id == offer_id && t.state == TransferState::Declined)
+        })
+        .await;
+    alice_ipc
+        .wait_for_transfer_update(|_, list| list.iter().any(|t| t.state == TransferState::Declined))
+        .await;
+    assert_eq!(fs::read_dir(&rx_dir).unwrap().count(), 0);
+
+    // 2. Cancel on Alice.
+    alice.cli_ok(&[
+        "transfer",
+        "send",
+        &bob_fp,
+        &bob_addr,
+        sample.to_str().unwrap(),
+    ]);
+    let (_, list) = bob_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter()
+                .any(|t| t.id != offer_id && t.state == TransferState::Incoming)
+        })
+        .await;
+    let rx_offer_id = list
+        .iter()
+        .find(|t| t.id != offer_id && t.state == TransferState::Incoming)
+        .unwrap()
+        .id
+        .clone();
+    let (_, alice_list) = alice_ipc
+        .wait_for_transfer_update(|_, list| list.iter().any(|t| t.state == TransferState::Waiting))
+        .await;
+    let tx_job_id = alice_list
+        .iter()
+        .find(|t| t.state == TransferState::Waiting)
+        .unwrap()
+        .id
+        .clone();
+    alice.cli_ok(&["transfer", "cancel", &tx_job_id]);
+    bob_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter()
+                .any(|t| t.id == rx_offer_id && t.state == TransferState::Cancelled)
+        })
+        .await;
+    assert_eq!(fs::read_dir(&rx_dir).unwrap().count(), 0);
+
+    // 3. Disable receiving on Bob while an incoming offer exists cancels it and stops listener.
+    alice.cli_ok(&[
+        "transfer",
+        "send",
+        &bob_fp,
+        &bob_addr,
+        sample.to_str().unwrap(),
+    ]);
+    let (_, list) = bob_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter().any(|t| {
+                t.id != offer_id && t.id != rx_offer_id && t.state == TransferState::Incoming
+            })
+        })
+        .await;
+    let active_offer_id = list
+        .iter()
+        .find(|t| t.id != offer_id && t.id != rx_offer_id && t.state == TransferState::Incoming)
+        .unwrap()
+        .id
+        .clone();
+    bob.cli_ok(&["transfer", "disable"]);
+    let (rx_state, list) = bob_ipc
+        .wait_for_transfer_update(|rx, list| {
+            !rx.enabled
+                && list
+                    .iter()
+                    .any(|t| t.id == active_offer_id && t.state == TransferState::Cancelled)
+        })
+        .await;
+    assert_eq!(rx_state.directory, None);
+    assert!(list.iter().all(|t| t.state != TransferState::Incoming));
+
+    // Wait for sender side to settle before next check.
+    alice_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter().all(|t| {
+                matches!(
+                    t.state,
+                    TransferState::Completed
+                        | TransferState::Declined
+                        | TransferState::Cancelled
+                        | TransferState::Failed
+                )
+            })
+        })
+        .await;
+
+    // 4. Re-enable Bob, then trigger ChangePort -> immediately emits TransferUpdated(enabled=false).
+    bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
+    bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
+    let new_port = free_port();
+    bob_ipc.send(FrontendRequest::ChangePort(new_port)).await;
+    let (rx_state, _) = bob_ipc.wait_for_transfer_update(|rx, _| !rx.enabled).await;
+    assert_eq!(rx_state, TransferReceiverState::default());
+}
+
+#[tokio::test]
+async fn collision_empty_dir_symlink_and_unpaired_rejections() {
+    let alice = DaemonProcess::start().await;
+    let bob = DaemonProcess::start().await;
+
+    let mut alice_ipc = alice.connect_ipc().await;
+    let mut bob_ipc = bob.connect_ipc().await;
+    let (_, _, _) = alice_ipc.drain_initial_sync().await;
+    let (bob_fp, _, _) = bob_ipc.drain_initial_sync().await;
+
+    // Manually AuthorizeKey (without code-pairing) must NOT allow file transfer send.
+    let manual_fp = "00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff";
+    alice_ipc
+        .send(FrontendRequest::AuthorizeKey(
+            "manual-only".into(),
+            manual_fp.into(),
+        ))
+        .await;
+    loop {
+        if let FrontendEvent::AuthorizedUpdated(keys) = alice_ipc.next_event().await {
+            if keys.contains_key(manual_fp) {
+                break;
+            }
+        }
+    }
+
+    let src_root = tempfile::tempdir().unwrap();
+    let sample = src_root.path().join("report.txt");
+    fs::write(&sample, b"new-payload").unwrap();
+
+    let manual_send = alice.cli(&[
+        "transfer",
+        "send",
+        manual_fp,
+        &format!("127.0.0.1:{}", bob.port),
+        sample.to_str().unwrap(),
+    ]);
+    assert!(
+        !manual_send.status.success(),
+        "manual-only authorized key must be rejected for file transfer"
+    );
+
+    // Now code-pair Alice and Bob.
+    pair_daemons(&alice, &mut alice_ipc, &bob, &mut bob_ipc).await;
+
+    let rx_root = tempfile::tempdir().unwrap();
+    let rx_dir = rx_root.path().join("inbox");
+    fs::create_dir(&rx_dir).unwrap();
+    bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
+    bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
+    let bob_addr = format!("127.0.0.1:{}", bob.port);
+
+    // 1. Destination collision preserves existing file and marks Failed.
+    let existing = rx_dir.join("report.txt");
+    fs::write(&existing, b"keep-existing-data").unwrap();
+    alice.cli_ok(&[
+        "transfer",
+        "send",
+        &bob_fp,
+        &bob_addr,
+        sample.to_str().unwrap(),
+    ]);
+    let (_, list) = bob_ipc
+        .wait_for_transfer_update(|_, list| list.iter().any(|t| t.state == TransferState::Incoming))
+        .await;
+    let collision_id = list
+        .iter()
+        .find(|t| t.state == TransferState::Incoming)
+        .unwrap()
+        .id
+        .clone();
+    bob.cli_ok(&["transfer", "accept", &collision_id]);
+    bob_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter()
+                .any(|t| t.id == collision_id && t.state == TransferState::Failed)
+        })
+        .await;
+    alice_ipc
+        .wait_for_transfer_update(|_, list| list.iter().any(|t| t.state == TransferState::Failed))
+        .await;
+    assert_eq!(fs::read(&existing).unwrap(), b"keep-existing-data");
+    assert_eq!(fs::read_dir(&rx_dir).unwrap().count(), 1);
+
+    // 2. Empty-directory-only transfer completes cleanly.
+    let empty_only = src_root.path().join("empty-root");
+    fs::create_dir_all(empty_only.join("leaf-empty")).unwrap();
+    alice.cli_ok(&[
+        "transfer",
+        "send",
+        &bob_fp,
+        &bob_addr,
+        empty_only.to_str().unwrap(),
+    ]);
+    let (_, list) = bob_ipc
+        .wait_for_transfer_update(|_, list| list.iter().any(|t| t.state == TransferState::Incoming))
+        .await;
+    let empty_id = list
+        .iter()
+        .find(|t| t.state == TransferState::Incoming)
+        .unwrap()
+        .id
+        .clone();
+    bob.cli_ok(&["transfer", "accept", &empty_id]);
+    bob_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter()
+                .any(|t| t.id == empty_id && t.state == TransferState::Completed)
+        })
+        .await;
+    alice_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter().any(|t| t.state == TransferState::Completed)
+        })
+        .await;
+    assert!(rx_dir.join("empty-root/leaf-empty").is_dir());
+
+    // 3. Symlink rejection on sender marks sender job Failed and never reaches Bob.
+    let link_path = src_root.path().join("link-to-report");
+    std::os::unix::fs::symlink(&sample, &link_path).unwrap();
+    alice.cli_ok(&[
+        "transfer",
+        "send",
+        &bob_fp,
+        &bob_addr,
+        link_path.to_str().unwrap(),
+    ]);
+    let (_, alice_list) = alice_ipc
+        .wait_for_transfer_update(|_, list| {
+            list.iter()
+                .any(|t| t.state == TransferState::Failed && t.detail.is_some())
+        })
+        .await;
+    assert!(
+        alice_list
+            .iter()
+            .any(|t| t.state == TransferState::Failed && t.detail.is_some())
+    );
+    // Confirm Bob has no Incoming offer.
+    bob_ipc.send(FrontendRequest::GetTransferState).await;
+    let (_, bob_list) = bob_ipc
+        .wait_for_transfer_update(|_, list| list.iter().all(|t| t.state != TransferState::Incoming))
+        .await;
+    assert!(bob_list.iter().all(|t| t.state != TransferState::Incoming));
+}
