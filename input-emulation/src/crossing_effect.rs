@@ -221,6 +221,7 @@ impl CrossingEffect {
             CrossingStyle::Beam => preset.beam.width,
             CrossingStyle::Skin => preset.skin.size,
             CrossingStyle::Film => preset.film.size,
+            CrossingStyle::Rupture => preset.rupture.size,
             CrossingStyle::Aperture => preset.aperture.size,
         };
         aperture.scale *= size;
@@ -231,7 +232,9 @@ impl CrossingEffect {
         match self.preset.style {
             CrossingStyle::Glow => GLOW_DURATION * self.preset.glow.appearance.duration,
             CrossingStyle::Beam => BEAM_DURATION * self.preset.beam.appearance.duration,
-            CrossingStyle::Skin | CrossingStyle::Film => self.membrane().duration(),
+            CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture => {
+                self.membrane().duration()
+            }
             _ => DURATION * self.preset.aperture.appearance.duration,
         }
     }
@@ -240,7 +243,9 @@ impl CrossingEffect {
         let reach = match self.preset.style {
             CrossingStyle::Glow => 1.0,
             CrossingStyle::Beam => 0.45,
-            CrossingStyle::Skin | CrossingStyle::Film => return self.membrane().bounds(),
+            CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture => {
+                return self.membrane().bounds();
+            }
             _ => return self.aperture.bounds(self.preset.aperture.outline),
         };
         let d = self.aperture.display;
@@ -254,17 +259,19 @@ impl CrossingEffect {
     }
 
     fn membrane(&self) -> membrane::Membrane {
-        let film = self.preset.style == CrossingStyle::Film;
-        let settings = if film {
-            self.preset.film
-        } else {
-            self.preset.skin
+        let settings = match self.preset.style {
+            CrossingStyle::Film => self.preset.film,
+            CrossingStyle::Rupture => self.preset.rupture,
+            _ => self.preset.skin,
         };
-        membrane::Membrane::new(self.aperture, settings, film)
+        membrane::Membrane::new(self.aperture, settings, self.preset.style)
     }
 
     pub fn paint(&self, pixels: &mut [u32], elapsed: f32) {
-        if matches!(self.preset.style, CrossingStyle::Skin | CrossingStyle::Film) {
+        if matches!(
+            self.preset.style,
+            CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture
+        ) {
             self.membrane().paint(pixels, elapsed);
             return;
         }

@@ -170,3 +170,12 @@ Beamer 1.5.21 reference's 550 ms departure, four retracting fringes, 700 ms
 arrival, and two staggered ripples. The `film` table has independent size,
 outline, color, brightness and duration controls. The departure pressure ticks
 remain pending, so all four fringes enter at the confirmed handoff.
+
+### Rupture
+
+Select `style = "rupture"` in the active profile. Rupture uses the Beamer 1.5.21
+reference's 700 ms departure and 800 ms arrival, with four torn fringes, sheen,
+beads, and a healing wave with three staggered rings. Its independent appearance
+settings use `rupture.size`, `rupture.outline` and `rupture.appearance` in the
+profile. Like Skin and Film, the overlay starts at confirmed handoff, so
+Beamer's pre-crossing pressure shudder remains pending.

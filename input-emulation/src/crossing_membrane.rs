@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Skin and Film adapted from Beamer by Toby George Read Kalkman (Kalkman Code).
+// Skin, Film and Rupture adapted from Beamer by Toby George Read Kalkman (Kalkman Code).
 // https://github.com/kalkman-code/beamer/blob/e918475585904f76948df9cd4d8cee9bd6433d5b/core/fx_membrane.py
 use super::{Aperture, Edge, pixel};
-use crate::crossing_settings::ApertureSettings;
-use std::f32::consts::{FRAC_PI_2, PI};
+use crate::crossing_settings::{ApertureSettings, CrossingStyle};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 const LEAVE: f32 = 0.45;
 const ARRIVE: f32 = 0.6;
 type Point = (f32, f32);
 
 pub(super) struct Membrane {
-    film: bool,
+    style: CrossingStyle,
     g: Aperture,
     settings: ApertureSettings,
     center: Point,
@@ -18,7 +18,7 @@ pub(super) struct Membrane {
 }
 
 impl Membrane {
-    pub fn new(g: Aperture, settings: ApertureSettings, film: bool) -> Self {
+    pub fn new(g: Aperture, settings: ApertureSettings, style: CrossingStyle) -> Self {
         let d = g.display;
         let (x, y) = (g.point.0 as f32, g.point.1 as f32);
         let (l, t, r, b) = (d.left as f32, d.top as f32, d.right as f32, d.bottom as f32);
@@ -52,7 +52,7 @@ impl Membrane {
             )
         };
         Self {
-            film,
+            style,
             g,
             settings,
             center,
@@ -61,11 +61,13 @@ impl Membrane {
     }
 
     fn reference_duration(&self) -> f32 {
-        match (self.film, self.g.departing) {
-            (true, true) => 0.55,
-            (true, false) => 0.7,
-            (false, true) => LEAVE,
-            (false, false) => ARRIVE,
+        match (self.style, self.g.departing) {
+            (CrossingStyle::Rupture, true) => 0.7,
+            (CrossingStyle::Rupture, false) => 0.8,
+            (CrossingStyle::Film, true) => 0.55,
+            (CrossingStyle::Film, false) => 0.7,
+            (_, true) => LEAVE,
+            (_, false) => ARRIVE,
         }
     }
 
@@ -74,16 +76,25 @@ impl Membrane {
     }
 
     fn span(&self) -> f32 {
-        match (self.film, self.g.departing) {
-            (true, true) => 150.0,
-            (true, false) => 110.0,
-            (false, true) => 110.0,
-            (false, false) => 84.0,
+        match (self.style, self.g.departing) {
+            (CrossingStyle::Rupture, true) => 220.0,
+            (CrossingStyle::Rupture, false) => 118.0,
+            (CrossingStyle::Film, true) => 150.0,
+            (CrossingStyle::Film, false) | (_, true) => 110.0,
+            (_, false) => 84.0,
         }
     }
 
     fn inset(&self) -> f32 {
-        if self.film { 7.0 } else { 6.0 }
+        self.parameter(6.0, 7.0, 8.0)
+    }
+
+    fn parameter(&self, skin: f32, film: f32, rupture: f32) -> f32 {
+        match self.style {
+            CrossingStyle::Rupture => rupture,
+            CrossingStyle::Film => film,
+            _ => skin,
+        }
     }
 
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
@@ -91,15 +102,14 @@ impl Membrane {
         let d = g.display;
         let vertical = matches!(g.edge, Edge::Left | Edge::Right);
         let along = self.span();
-        let inward = match (self.film, g.departing) {
-            (true, true) => 28.0,
-            (true, false) => 106.0,
-            (false, true) => 12.0,
-            (false, false) => 60.0,
+        let inward = if g.departing {
+            self.parameter(12.0, 28.0, 32.0)
+        } else {
+            self.parameter(60.0, 106.0, 120.0)
         };
         let pad = (2.0 + self.settings.outline) * g.scale + 1.0;
         let (dx, dy) = if self.corner.is_some() {
-            (along, along)
+            (along.max(inward), along.max(inward))
         } else if vertical {
             (inward, along)
         } else {
@@ -118,13 +128,13 @@ impl Membrane {
         let reduced = self.g.reduced_motion;
         let progress = time / self.reference_duration();
         let inset = self.inset();
-        let width = if self.film { 2.2 } else { 2.0 };
+        let width = self.parameter(2.0, 2.2, 2.6);
         if self.g.departing {
             let alpha = (1.0 - progress).max(0.0).powf(1.25) * (1.0 + 0.6 * (-18.0 * time).exp());
             let gap = if reduced {
                 18.0
             } else {
-                3.0 + if self.film { 330.0 } else { 300.0 } * time
+                3.0 + self.parameter(300.0, 330.0, 420.0) * time
             };
             let offset = if reduced {
                 -0.6 * inset
@@ -141,9 +151,9 @@ impl Membrane {
             let gap = if reduced {
                 -1.0
             } else {
-                (if self.film { 26.0 } else { 16.0 }) * (1.0 - time / 0.2).max(0.0).powf(1.5)
+                self.parameter(16.0, 26.0, 34.0) * (1.0 - time / 0.2).max(0.0).powf(1.5)
             };
-            let bulge = if self.film { 14.0 } else { 9.0 };
+            let bulge = self.parameter(9.0, 14.0, 18.0);
             let offset = if reduced {
                 0.45 * bulge
             } else {
@@ -176,7 +186,7 @@ impl Membrane {
                 1.0
             };
         let curl = if departing && !reduced {
-            (if self.film { 5.0 } else { 3.0 }) * (time * 14.0).min(1.0)
+            self.parameter(3.0, 5.0, 6.0) * (time * 14.0).min(1.0)
         } else {
             0.0
         };
@@ -189,14 +199,53 @@ impl Membrane {
         };
         let box_width = (r - l) as usize;
         let appearance = self.settings.appearance;
-        let fringes = if self.film && departing { 4 } else { 1 };
-        let mut scratch = if fringes > 1 {
+        let rupture = self.style == CrossingStyle::Rupture;
+        if rupture && !departing {
+            let progress = time / self.reference_duration();
+            let radius = if reduced {
+                64.0
+            } else {
+                10.0 + 104.0 * (1.0 - (1.0 - (time / 0.55).min(1.0)).powi(3))
+            } * scale;
+            let opacity = if reduced {
+                0.5 * (PI * progress).sin()
+            } else {
+                0.6 * (1.0 - progress).powf(1.2)
+            } * if self.g.dark { 1.0 } else { 0.7 };
+            let stops: [f32; 17] = std::array::from_fn(|i| {
+                let q = i as f32 / 16.0;
+                opacity
+                    * (0.5 + 0.5 * (q * TAU * 3.5).cos())
+                    * (1.0 - q).powf(0.8)
+                    * smooth(0.0, 0.15, q)
+            });
+            radial(
+                pixels,
+                (l, t, r, b),
+                self.center,
+                radius,
+                |distance| {
+                    let k = (distance / radius * 16.0).clamp(0.0, 16.0);
+                    let i = (k as usize).min(15);
+                    let value = stops[i] + (stops[i + 1] - stops[i]) * (k - i as f32);
+                    pixel(appearance, value, value)
+                },
+                self.g.dark,
+            );
+        }
+        let mut beads = [None; 2];
+        let fringes = if self.style != CrossingStyle::Skin && departing {
+            4
+        } else {
+            1
+        };
+        let mut scratch = if fringes > 1 || (rupture && !departing) {
             vec![0; pixels.len()]
         } else {
             Vec::new()
         };
         for fringe in 0..fringes {
-            let spacing = 3.6 * fringe as f32;
+            let spacing = self.parameter(0.0, 3.6, 4.0) * fringe as f32;
             let crowd = spacing * 0.62 * if reduced { 0.5 } else { 1.0 };
             let rim = if fringe == 0 {
                 rim
@@ -219,7 +268,8 @@ impl Membrane {
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map_or(0.0, |point| point.0);
             let mut previous: Option<(Point, f32)> = None;
-            let layer: &mut [u32] = if fringe == 0 {
+            let separate_layer = fringe > 0 || (rupture && !departing);
+            let layer: &mut [u32] = if !separate_layer {
                 pixels
             } else {
                 scratch.fill(0);
@@ -231,8 +281,15 @@ impl Membrane {
                     previous = None;
                     continue;
                 }
+                let wave = if rupture && !departing && !reduced {
+                    let front = d.abs() - 300.0 * time;
+                    2.6 * (-3.0 * time - (front / 26.0).powi(2)).exp() * (front / 5.0).sin()
+                } else {
+                    0.0
+                };
                 let offset = (shift - crowd) * (-(d / profile).powi(2)).exp()
-                    + curl * smooth(gap + 16.0, gap, d.abs());
+                    + curl * smooth(gap + 16.0, gap, d.abs())
+                    + wave;
                 let position = (
                     point.0 + normal.0 * offset * scale,
                     point.1 + normal.1 * offset * scale,
@@ -241,8 +298,20 @@ impl Membrane {
                     * (1.0 - smooth(taper * span, span, d.abs()))
                     * smooth(0.0, end_taper, track.min(end - track)))
                 .clamp(0.0, 1.0);
+                let sheen = rupture && departing && fringe == 0;
+                if sheen && !reduced && opacity > 0.01 {
+                    let bead = &mut beads[usize::from(d >= 0.0)];
+                    if bead.is_none_or(|(distance, _, _): (f32, Point, f32)| d.abs() < distance) {
+                        *bead = Some((d.abs(), position, opacity));
+                    }
+                }
                 if let Some((start, start_alpha)) = previous {
-                    let pad = rim + fringe_halo + 0.5;
+                    let sheen_depth = if sheen {
+                        (self.inset() + offset).max(0.0) * scale
+                    } else {
+                        0.0
+                    };
+                    let pad = rim + fringe_halo + 0.5 + sheen_depth;
                     let x0 = ((start.0.min(position.0) - pad).floor() as i32).max(l);
                     let y0 = ((start.1.min(position.1) - pad).floor() as i32).max(t);
                     let x1 = ((start.0.max(position.0) + pad).ceil() as i32).min(r);
@@ -260,8 +329,24 @@ impl Membrane {
                                 * frame_alpha
                                 * ink
                                 * halo_weight;
-                            let candidate =
+                            let mut candidate =
                                 pixel(appearance, color, color + outline * (1.0 - color));
+                            if sheen_depth > 0.0 {
+                                let outward = -(px - dx * k) * normal.0 - (py - dy * k) * normal.1;
+                                let end = (px * dx + py * dy) * inv_len;
+                                if (0.0..=1.0).contains(&end) {
+                                    let fill = (outward + 0.5)
+                                        .min(sheen_depth - outward + 0.5)
+                                        .clamp(0.0, 1.0)
+                                        * frame_alpha
+                                        * if self.g.dark { 0.2 } else { 0.3 };
+                                    candidate = composite(
+                                        pixel(appearance, fill, fill),
+                                        candidate,
+                                        self.g.dark,
+                                    );
+                                }
+                            }
                             let dst = &mut layer[(y - t) as usize * box_width + (x - l) as usize];
                             if candidate > *dst {
                                 *dst = candidate;
@@ -272,16 +357,38 @@ impl Membrane {
                 previous = Some((position, opacity));
             }
 
-            if fringe > 0 {
+            if separate_layer {
                 for (dst, &src) in pixels.iter_mut().zip(scratch.iter()) {
                     *dst = composite(*dst, src, self.g.dark);
                 }
             }
         }
 
+        for (_, center, alpha) in beads.into_iter().flatten() {
+            let radius = (1.4 + 2.2 * (time * 6.0).min(1.0)) * scale;
+            radial(
+                pixels,
+                (l, t, r, b),
+                center,
+                radius + 1.2 * scale + 0.5,
+                |distance| {
+                    let color = coverage(radius, distance) * alpha;
+                    let outline = coverage(radius + 1.2 * scale, distance) * alpha * ink;
+                    pixel(appearance, color, color + outline * (1.0 - color))
+                },
+                self.g.dark,
+            );
+        }
+
         let ripples: &[(f32, f32, f32, f32)] = if departing {
             &[]
-        } else if self.film {
+        } else if self.style == CrossingStyle::Rupture {
+            &[
+                (0.0, 0.6, 70.0, 36.0),
+                (0.08, 0.6, 96.0, 64.0),
+                (0.16, 0.6, 118.0, 92.0),
+            ]
+        } else if self.style == CrossingStyle::Film {
             &[(0.0, 0.55, 74.0, 44.0), (0.09, 0.55, 104.0, 80.0)]
         } else {
             &[(0.0, 0.5, 58.0, 40.0)]
@@ -384,6 +491,36 @@ impl Membrane {
     }
 }
 
+fn radial(
+    pixels: &mut [u32],
+    bounds: (i32, i32, i32, i32),
+    center: Point,
+    radius: f32,
+    color: impl Fn(f32) -> u32,
+    dark: bool,
+) {
+    let (l, t, r, b) = bounds;
+    let (cx, cy) = center;
+    let width = (r - l) as usize;
+    let (x0, x1) = (
+        ((cx - radius).floor() as i32).max(l),
+        ((cx + radius).ceil() as i32).min(r),
+    );
+    let (y0, y1) = (
+        ((cy - radius).floor() as i32).max(t),
+        ((cy + radius).ceil() as i32).min(b),
+    );
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let distance = (x as f32 + 0.5 - cx).hypot(y as f32 + 0.5 - cy);
+            if distance <= radius {
+                let dst = &mut pixels[(y - t) as usize * width + (x - l) as usize];
+                *dst = composite(*dst, color(distance), dark);
+            }
+        }
+    }
+}
+
 fn composite(dst: u32, source: u32, additive: bool) -> u32 {
     let remain = 255 - (source >> 24);
     let channel = |shift: u32| {
@@ -430,21 +567,39 @@ mod tests {
                 scale: 1.0,
             },
             ApertureSettings::default(),
-            false,
+            CrossingStyle::Skin,
         )
+    }
+
+    #[test]
+    fn rupture_retracts_faster_and_draws_its_third_arrival_ripple() {
+        let mut leaving = skin(true, (0, 300), false);
+        leaving.style = CrossingStyle::Rupture;
+        assert_eq!(leaving.duration(), 0.7);
+        assert!((leaving.time_state(0.1).1 - 45.0).abs() < 0.001);
+        let mut arriving = skin(false, (0, 300), false);
+        arriving.style = CrossingStyle::Rupture;
+        assert_eq!(arriving.duration(), 0.8);
+        let (l, t, r, b) = arriving.bounds();
+        let mut pixels = vec![0; ((r - l) * (b - t)) as usize];
+        arriving.paint(&mut pixels, 0.69);
+        let row = (300 - t) as usize * (r - l) as usize;
+        assert!(pixels[row + 115..row + 120].iter().any(|&pixel| pixel != 0));
+        arriving.paint(&mut pixels, arriving.duration());
+        assert!(pixels.iter().all(|&pixel| pixel == 0));
     }
 
     #[test]
     fn film_uses_four_fringe_slots_and_the_longer_arrival_bounds() {
         let mut departure = skin(true, (0, 300), false);
-        departure.film = true;
+        departure.style = CrossingStyle::Film;
         assert_eq!(departure.duration(), 0.55);
         let (l, t, r, b) = departure.bounds();
         let mut pixels = vec![0; ((r - l) * (b - t)) as usize];
         departure.paint(&mut pixels, 0.1);
         assert!(pixels.iter().any(|&p| p != 0));
         let mut arrival = skin(false, (0, 300), false);
-        arrival.film = true;
+        arrival.style = CrossingStyle::Film;
         assert_eq!(arrival.duration(), 0.7);
         assert!(arrival.bounds().2 > 104);
         let (l, t, r, b) = arrival.bounds();
