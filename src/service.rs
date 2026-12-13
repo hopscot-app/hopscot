@@ -665,6 +665,7 @@ impl Service {
 
     fn sync_frontend(&mut self) {
         self.enumerate();
+                    input_emulation::show_crossing(emulation_edge(pos), fraction, true);
         self.notify_frontend(FrontendEvent::EmulationStatus(self.emulation_status));
         self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
         self.notify_frontend(FrontendEvent::PortChanged(self.port, None));
@@ -690,6 +691,9 @@ impl Service {
                 pos,
             },
         );
+                    if was_controlling {
+                        input_emulation::show_crossing(emulation_edge(incoming.pos), fraction, true);
+                    }
     }
 
     fn update_incoming(&mut self, addr: SocketAddr, pos: Position, fingerprint: String) {
@@ -708,6 +712,12 @@ impl Service {
             incoming.pos = pos;
             changed = true;
         }
+            ICaptureEvent::ClientCrossed(pos, fraction) => {
+                input_emulation::show_crossing(capture_edge(pos), fraction, true);
+            }
+            ICaptureEvent::ClientReturned(pos, fraction) => {
+                input_emulation::show_crossing(capture_edge(pos), Some(fraction), false);
+            }
         if changed {
             self.remove_incoming(addr);
             self.add_incoming(addr, pos, fingerprint.clone());
@@ -734,10 +744,6 @@ impl Service {
     }
 
     fn notify_crossing(&mut self, pos: Position, fraction: Option<u16>, entering: bool) {
-        #[cfg(windows)]
-        {
-            input_emulation::flash_edge(emulation_edge(pos), fraction);
-        }
         self.notify_frontend(FrontendEvent::DeviceCrossing {
             pos,
             fraction,
@@ -1018,7 +1024,15 @@ mod tests {
     }
 }
 
-#[cfg(windows)]
+fn capture_edge(pos: input_capture::Position) -> input_emulation::Edge {
+    match pos {
+        input_capture::Position::Left => input_emulation::Edge::Left,
+        input_capture::Position::Right => input_emulation::Edge::Right,
+        input_capture::Position::Top => input_emulation::Edge::Top,
+        input_capture::Position::Bottom => input_emulation::Edge::Bottom,
+    }
+}
+
 fn emulation_edge(pos: Position) -> input_emulation::Edge {
     match pos {
         Position::Left => input_emulation::Edge::Left,

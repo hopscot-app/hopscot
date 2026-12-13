@@ -8,10 +8,19 @@ use input_event::{Event, KeyboardEvent};
 
 pub use self::error::{EmulationCreationError, EmulationError, InputEmulationError};
 
+#[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
+mod crossing_effect;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{flash_edge, position_at_edge};
+pub use windows::{position_at_edge, show_crossing};
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod crossing_x11;
+#[cfg(all(unix, not(target_os = "macos")))]
+pub use crossing_x11::show_crossing;
+#[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
+pub fn show_crossing(_edge: Edge, _fraction: Option<u16>, _departing: bool) {}
 
 #[cfg(x11)]
 mod x11;

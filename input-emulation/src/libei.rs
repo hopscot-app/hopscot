@@ -204,6 +204,12 @@ impl Emulation for LibeiEmulation {
             Edge::Bottom => (along_x, (*y + *height - 1) as f32),
         };
         pointer.motion_absolute(x, y);
+        crate::crossing_x11::show_at(
+            edge,
+            Some(fraction),
+            false,
+            Some((x.round() as i32, y.round() as i32)),
+        );
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
