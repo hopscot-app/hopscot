@@ -2,8 +2,10 @@
 
 mod arrangement;
 mod arrive;
+mod clipboard_fixture;
 mod design;
 mod titlebar;
+mod tray_preview;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -118,6 +120,7 @@ struct HopscotApp {
     authorization_name: String,
     light_theme: bool,
     crossing_design: design::Design,
+    clipboard: clipboard_fixture::ClipboardFixture,
     last_theme_t: f32,
     sidebar_collapsed: bool,
     multi_monitor_preview: bool,
@@ -180,6 +183,7 @@ impl HopscotApp {
             authorization_name: "Computer".into(),
             light_theme: false,
             crossing_design: design::Design::default(),
+            clipboard: clipboard_fixture::ClipboardFixture::default(),
             last_theme_t: 0.0,
             sidebar_collapsed: false,
             multi_monitor_preview: false,
@@ -983,22 +987,45 @@ impl HopscotApp {
     fn devices_page(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Configured devices")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
-            );
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Devices")
+                        .font(theme::bold(24.0))
+                        .color(p.text()),
+                );
+                ui.label(
+                    RichText::new("Manage paired computers, input sharing, and per-device sync.")
+                        .font(theme::regular(13.0))
+                        .color(p.text_faint()),
+                );
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::pill(ui, "Add device", Some(theme::glyph::PLUS), true, p).clicked() {
+                if widgets::pill(ui, "Pair a device", Some(theme::glyph::LINK), true, p).clicked()
+                {
                     self.page = Page::Pair;
                 }
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         if self.devices.is_empty() {
             arrive::card(ui, p, "devices-empty", 0, |ui| {
-                ui.heading("No configured devices");
-                ui.label("Pair another computer to share your keyboard and mouse.");
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("No configured devices")
+                        .font(theme::bold(17.0))
+                        .color(p.text()),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Pair another computer with a 2-minute code to share your keyboard and mouse.")
+                        .font(theme::regular(12.5))
+                        .color(p.text_dim()),
+                );
+                ui.add_space(12.0);
+                if widgets::pill(ui, "Pair a device", Some(theme::glyph::LINK), true, p).clicked()
+                {
+                    self.page = Page::Pair;
+                }
             });
             return;
         }
@@ -1109,6 +1136,8 @@ impl HopscotApp {
                     .hint_text("192.168.1.20")
                     .desired_width(f32::INFINITY),
             );
+            ui.add_space(14.0);
+            self.clipboard.show(ui, handle, alive, active, p);
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if widgets::pill(ui, "Save device", Some(theme::glyph::CHECK), true, p).clicked() {
@@ -1933,39 +1962,160 @@ impl HopscotApp {
                 );
             }
         });
+        ui.add_space(14.0);
+        let active_peers = self.devices.values().filter(|d| d.state.active).count();
+        let paused = !self.paused_outgoing.is_empty();
+        let mut tray_action = None;
+        arrive::card(ui, p, "settings-tray-mock", 4, |ui| {
+            ui.set_min_width(ui.available_width());
+            tray_action = tray_preview::show(ui, self.connected, paused, active_peers, p);
+        });
+        match tray_action {
+            Some(tray_preview::TrayAction::TogglePause) => {
+                if !self.connected {
+                    self.message = Some("Service offline — cannot toggle sharing.".into());
+                } else if paused {
+                    let targets = resume_targets(&self.devices, &self.paused_outgoing);
+                    for handle in targets {
+                        self.request(FrontendRequest::Activate(handle, true));
+                        self.paused_outgoing.remove(&handle);
+                    }
+                } else {
+                    let active_handles: Vec<_> = self
+                        .devices
+                        .iter()
+                        .filter_map(|(&h, d)| d.state.active.then_some(h))
+                        .collect();
+                    self.paused_outgoing.extend(active_handles.iter().copied());
+                    for handle in active_handles {
+                        self.request(FrontendRequest::Activate(handle, false));
+                    }
+                }
+            }
+            Some(tray_preview::TrayAction::OpenHopscot) => {
+                self.page = Page::Workspace;
+            }
+            Some(tray_preview::TrayAction::Quit) => {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            None => {}
+        }
     }
 
     fn diagnostics_page(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
+        ui.label(
+            RichText::new("Diagnostics")
+                .font(theme::bold(24.0))
+                .color(p.text()),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Inspect daemon connectivity, input sharing, peer reachability, and portal permissions.")
+                .font(theme::regular(13.0))
+                .color(p.text_faint()),
+        );
+        ui.add_space(16.0);
+
+        let total = self.devices.len();
+        let active = self.devices.values().filter(|d| d.state.active).count();
+        let reachable = self.devices.values().filter(|d| d.state.alive).count();
+        let paused_count = self.paused_outgoing.len();
+
+        let daemon_status = if self.connected {
+            "Connected"
+        } else {
+            "Daemon offline"
+        };
+        let sharing_status = if !self.connected {
+            "Unavailable (daemon offline)"
+        } else if paused_count > 0 {
+            "Sharing paused"
+        } else if active == 0 {
+            "Idle (no enabled peers)"
+        } else if self.capture_enabled {
+            "Active (capture enabled)"
+        } else {
+            "Waiting for capture permission / activation"
+        };
+        let peer_status = if !self.connected {
+            "Unavailable"
+        } else if total == 0 {
+            "No paired peers"
+        } else if reachable == 0 {
+            "Peer unreachable"
+        } else {
+            "Reachable"
+        };
+        let permissions_status = if !self.connected {
+            "Cannot check while daemon offline"
+        } else if self.capture_enabled && self.emulation_enabled {
+            "Input capture & emulation granted"
+        } else if !self.capture_enabled && !self.emulation_enabled {
+            "Permissions / portal inactive (grant InputCapture or RemoteDesktop portal)"
+        } else if !self.capture_enabled {
+            "Input capture inactive (check Wayland InputCapture portal)"
+        } else {
+            "Remote emulation inactive (check portal / permissions)"
+        };
+
         arrive::card(ui, p, "diagnostics", 0, |ui| {
-            ui.heading("Service and input");
-            let status = if self.connected {
-                "Connected"
-            } else {
-                "Offline"
-            };
-            let input_status = |enabled| match (self.connected, enabled) {
-                (false, _) => "Unavailable",
-                (true, true) => "Enabled",
-                (true, false) => "Inactive",
-            };
-            let capture = input_status(self.capture_enabled);
-            let emulation = input_status(self.emulation_enabled);
-            egui::Grid::new("diagnostic-status").show(ui, |ui| {
-                for (label, value) in [
-                    ("Local service", status),
-                    ("Input capture", capture),
-                    ("Remote input emulation", emulation),
-                ] {
-                    ui.label(label);
-                    ui.label(value);
-                    ui.end_row();
-                }
-            });
-            if ui.button("Copy service status").clicked() {
-                ui.ctx().copy_text(format!(
-                    "Hopscot service: {status}\nInput capture: {capture}\nRemote input emulation: {emulation}"
-                ));
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Live status")
+                    .font(theme::bold(17.0))
+                    .color(p.text()),
+            );
+            ui.add_space(10.0);
+            egui::Grid::new("diagnostic-status")
+                .num_columns(2)
+                .spacing([24.0, 10.0])
+                .show(ui, |ui| {
+                    for (label, value) in [
+                        ("Daemon", daemon_status),
+                        ("Local sharing", sharing_status),
+                        ("Peers", peer_status),
+                        ("Permissions & portals", permissions_status),
+                    ] {
+                        ui.label(
+                            RichText::new(label)
+                                .font(theme::semibold(13.0))
+                                .color(p.text_dim()),
+                        );
+                        ui.label(
+                            RichText::new(value)
+                                .font(theme::regular(13.0))
+                                .color(p.text()),
+                        );
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!(
+                    "Summary: {reachable} reachable · {active} enabled · {total} paired · {paused_count} paused"
+                ))
+                .font(theme::regular(12.0))
+                .color(p.text_dim()),
+            );
+            if let Some(err) = &self.connection_error {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(err)
+                        .font(theme::regular(12.0))
+                        .color(p.accent),
+                );
+            }
+            ui.add_space(12.0);
+            if widgets::pill(ui, "Copy redacted diagnostics", Some(theme::glyph::COPY), true, p)
+                .clicked()
+            {
+                let report = format!(
+                    "Hopscot Diagnostics (redacted)\nDaemon: {daemon_status}\nLocal sharing: {sharing_status}\nPeers: {peer_status} ({reachable}/{active}/{total}, paused={paused_count})\nPermissions: {permissions_status}\nListen port: {}\nCapture: {}\nEmulation: {}",
+                    self.listen_port, self.capture_enabled, self.emulation_enabled
+                );
+                ui.ctx().copy_text(report);
+                self.message = Some("Copied redacted diagnostics.".into());
             }
         });
     }
