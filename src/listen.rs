@@ -68,6 +68,7 @@ impl LanMouseListener {
         port: u16,
         cert: Certificate,
         authorized_keys: Arc<RwLock<HashMap<String, String>>>,
+        clipboard: crate::clipboard::Clipboard,
     ) -> Result<Self, ListenerCreationError> {
         let (listen_tx, listen_rx) = channel();
         let (request_port_change, mut request_port_change_rx) = channel();
@@ -134,8 +135,7 @@ impl LanMouseListener {
                                 let certs = dtls_conn.connection_state().await.peer_certificates;
                                 let cert = certs.first().expect("cert");
                                 let fingerprint = crypto::generate_fingerprint(cert);
-                                listen_tx.send(ListenEvent::Accept { addr, fingerprint }).expect("channel closed");
-                                spawn_local(read_loop(conns_clone.clone(), addr, conn, listen_tx.clone()));
+                                spawn_local(read_loop(conns_clone.clone(), addr, conn, listen_tx.clone(), fingerprint, clipboard.clone()));
                             },
                             Err(e) => {
                                 if let Error::Std(ref e) = e {
@@ -246,10 +246,26 @@ async fn read_loop(
     addr: SocketAddr,
     conn: ArcConn,
     dtls_tx: Sender<ListenEvent>,
+    fingerprint: String,
+    clipboard: crate::clipboard::Clipboard,
 ) -> Result<(), Error> {
     let mut b = [0u8; crate::design_sync::MAX_FRAME + 1];
     let mut design = crate::design_sync::Link::new(conn.as_ref()).await;
+    let mut first = true;
     while let Ok(len) = conn.recv(&mut b).await {
+        if std::mem::take(&mut first) {
+            if crate::clipboard::Clipboard::is_hello(&b[..len]) {
+                clipboard.incoming(conn.as_ref(), &fingerprint).await;
+                let _ = conn.close().await;
+                break;
+            }
+            dtls_tx
+                .send(ListenEvent::Accept {
+                    addr,
+                    fingerprint: fingerprint.clone(),
+                })
+                .expect("channel closed");
+        }
         if design.handle(conn.as_ref(), &b[..len]).await {
             continue;
         }

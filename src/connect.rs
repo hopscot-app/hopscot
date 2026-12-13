@@ -68,7 +68,7 @@ fn verify_peer(
     }
 }
 
-async fn connect(
+pub(crate) async fn connect(
     addr: SocketAddr,
     cert: Certificate,
     authorized_keys: Arc<RwLock<HashMap<String, String>>>,

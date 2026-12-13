@@ -3,13 +3,14 @@ use futures::StreamExt;
 
 use std::{
     net::{IpAddr, SocketAddr},
+    path::{PathBuf, absolute},
     time::Duration,
 };
 use thiserror::Error;
 
 use lan_mouse_ipc::{
     AsyncFrontendEventReader, ClientHandle, ConnectionError, DEFAULT_PAIRING_PORT, FrontendEvent,
-    FrontendRequest, IpcError, Position, connect_async, pairing_request_id,
+    FrontendRequest, IpcError, Position, TransferCommand, connect_async, pairing_request_id,
 };
 
 #[derive(Debug, Error)]
@@ -25,6 +26,10 @@ pub enum CliError {
     ResponseTimeout,
     #[error("pairing failed: {0}")]
     Pairing(String),
+    #[error("clipboard: {0}")]
+    Clipboard(String),
+    #[error("file transfer: {0}")]
+    FileTransfer(String),
 }
 
 #[derive(Parser, Clone, Debug, PartialEq, Eq)]
@@ -50,6 +55,16 @@ struct Client {
 
 #[derive(Clone, Subcommand, Debug, PartialEq, Eq)]
 enum CliSubcommand {
+    /// manage plain-text clipboard sync with a paired device
+    Clipboard {
+        #[command(subcommand)]
+        command: ClipboardCommand,
+    },
+    /// Send and receive files with paired devices
+    Transfer {
+        #[command(subcommand)]
+        command: TransferArgs,
+    },
     /// show this device's public certificate fingerprint for pairing
     Fingerprint,
     /// display a one-minute code for a nearby device to join
@@ -99,6 +114,73 @@ enum CliSubcommand {
     SaveConfig,
 }
 
+#[derive(Clone, Subcommand, Debug, PartialEq, Eq)]
+enum ClipboardCommand {
+    /// opt in for a code-paired device (address includes its Hopscot input port)
+    Enable {
+        fingerprint: String,
+        address: SocketAddr,
+    },
+    /// turn clipboard sync off on this device
+    Disable,
+    /// show clipboard sync status
+    Status,
+}
+
+#[derive(Clone, Subcommand, Debug, PartialEq, Eq)]
+enum TransferArgs {
+    /// Allow incoming offers and choose the directory for accepted files
+    Enable { directory: PathBuf },
+    /// Stop accepting incoming offers
+    Disable,
+    /// Offer one or more files or directories to a paired device
+    Send {
+        fingerprint: String,
+        address: SocketAddr,
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<PathBuf>,
+    },
+    /// Show local transfer status and progress
+    List,
+    /// Accept an incoming offer
+    Accept { id: String },
+    /// Decline an incoming offer
+    Decline { id: String },
+    /// Cancel a transfer
+    Cancel { id: String },
+}
+
+impl TransferArgs {
+    fn into_request(self) -> Result<TransferCommand, CliError> {
+        // Relative arguments belong to the terminal, not the daemon.
+        let absolute_path = |path: PathBuf| {
+            absolute(path).map_err(|error| CliError::FileTransfer(error.to_string()))
+        };
+        Ok(match self {
+            Self::Enable { directory } => TransferCommand::Enable {
+                directory: absolute_path(directory)?,
+            },
+            Self::Disable => TransferCommand::Disable,
+            Self::Send {
+                fingerprint,
+                address,
+                paths,
+            } => TransferCommand::Send {
+                fingerprint,
+                address,
+                paths: paths
+                    .into_iter()
+                    .map(absolute_path)
+                    .collect::<Result<_, _>>()?,
+            },
+            Self::List => TransferCommand::List,
+            Self::Accept { id } => TransferCommand::Accept { id },
+            Self::Decline { id } => TransferCommand::Decline { id },
+            Self::Cancel { id } => TransferCommand::Cancel { id },
+        })
+    }
+}
+
 pub async fn run(args: CliArgs) -> Result<(), CliError> {
     execute(args.command).await?;
     Ok(())
@@ -111,6 +193,23 @@ mod tests {
     #[test]
     fn fingerprint_command_is_available_for_console_pairing() {
         assert!(CliArgs::try_parse_from(["hopscot-cli", "fingerprint"]).is_ok());
+    }
+
+    #[test]
+    fn transfer_send_requires_and_resolves_paths() {
+        let args = ["hopscot-cli", "transfer", "send", "peer", "127.0.0.1:4242"];
+        assert!(CliArgs::try_parse_from(args).is_err());
+        let cli =
+            CliArgs::try_parse_from(args.into_iter().chain(["first file", "folder"])).unwrap();
+        let CliSubcommand::Transfer { command } = cli.command else {
+            panic!("expected a transfer command");
+        };
+        let TransferCommand::Send { paths, .. } = command.into_request().unwrap() else {
+            panic!("expected a send request");
+        };
+        assert!(paths.iter().all(|path| path.is_absolute()));
+        assert!(paths[0].ends_with("first file"));
+        assert!(paths[1].ends_with("folder"));
     }
 }
 
@@ -196,6 +295,78 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
     let mut needs_sync_ack = false;
 
     match cmd {
+        CliSubcommand::Clipboard { command } => {
+            let request = match command {
+                ClipboardCommand::Enable {
+                    fingerprint,
+                    address,
+                } => FrontendRequest::SetClipboardPeer(Some((fingerprint, address))),
+                ClipboardCommand::Disable => FrontendRequest::SetClipboardPeer(None),
+                ClipboardCommand::Status => FrontendRequest::GetClipboardStatus,
+            };
+            tx.request(request).await?;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(event) = rx.next().await {
+                    if let FrontendEvent::ClipboardStatus(result) = event? {
+                        let state = result.map_err(CliError::Clipboard)?;
+                        println!("{state:?}");
+                        return Ok(());
+                    }
+                }
+                Err(CliError::ResponseTimeout)
+            })
+            .await
+            .map_err(|_| CliError::ResponseTimeout)??;
+        }
+        CliSubcommand::Transfer { command } => {
+            let request = command.into_request()?;
+            let listing = request == TransferCommand::List;
+            tx.request(FrontendRequest::FileTransfer(request)).await?;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while let Some(event) = rx.next().await {
+                    if let FrontendEvent::FileTransfer(result) = event? {
+                        let transfers = result.map_err(CliError::FileTransfer)?;
+                        if transfers.is_empty() {
+                            println!(
+                                "{}",
+                                if listing {
+                                    "No file transfers."
+                                } else {
+                                    "File transfer request accepted."
+                                }
+                            );
+                        }
+                        for transfer in transfers {
+                            println!(
+                                "{}  {:?}  {}/{} bytes  {} files  peer {}",
+                                transfer.id.escape_default(),
+                                transfer.state,
+                                transfer.received,
+                                transfer.total,
+                                transfer.files,
+                                transfer.peer.escape_default()
+                            );
+                            if !transfer.names.is_empty() {
+                                let names = transfer
+                                    .names
+                                    .iter()
+                                    .map(|name| format!("\"{}\"", name.escape_default()))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                println!("  {names}");
+                            }
+                            if let Some(detail) = transfer.detail {
+                                println!("  {}", detail.escape_default());
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+                Err(CliError::ResponseTimeout)
+            })
+            .await
+            .map_err(|_| CliError::ResponseTimeout)??;
+        }
         CliSubcommand::AcceptPair { port } => {
             let id = pairing_request_id();
             tx.request(FrontendRequest::HostPairing { id, port })

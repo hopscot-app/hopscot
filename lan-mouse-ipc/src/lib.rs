@@ -4,15 +4,13 @@ use std::{
     fmt::Display,
     io,
     net::{IpAddr, SocketAddr},
+    path::PathBuf,
     str::FromStr,
 };
 use thiserror::Error;
 
 #[cfg(unix)]
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+use std::{env, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -208,8 +206,68 @@ pub struct ClientState {
     pub enter_at: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipboardStatus {
+    Off,
+    Waiting,
+    Active,
+    Paused,
+    PeerOffline,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransferCommand {
+    Enable {
+        directory: PathBuf,
+    },
+    Disable,
+    Send {
+        fingerprint: String,
+        address: SocketAddr,
+        paths: Vec<PathBuf>,
+    },
+    List,
+    Accept {
+        id: String,
+    },
+    Decline {
+        id: String,
+    },
+    Cancel {
+        id: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TransferState {
+    Incoming,
+    Waiting,
+    Accepted,
+    Transferring,
+    Completed,
+    Declined,
+    Cancelled,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferStatus {
+    pub id: String,
+    pub peer: String,
+    pub state: TransferState,
+    pub total: u64,
+    pub received: u64,
+    pub files: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
+    pub detail: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FrontendEvent {
+    ClipboardStatus(Result<ClipboardStatus, String>),
+    FileTransfer(Result<Vec<TransferStatus>, String>),
     /// Reply to a capability query from this frontend connection.
     Capabilities(FrontendCapabilities),
     ManualPeerAdded(Result<(ClientHandle, ClientConfig, ClientState), String>),
@@ -277,10 +335,15 @@ pub struct FrontendCapabilities {
     pub alignment_offsets: bool,
     pub pairing_codes: bool,
     pub manual_peers: bool,
+    pub clipboard_sync: bool,
+    pub file_transfer: bool,
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum FrontendRequest {
+    GetClipboardStatus,
+    SetClipboardPeer(Option<(String, SocketAddr)>),
+    FileTransfer(TransferCommand),
     GetCapabilities,
     AddManualPeer {
         host: String,

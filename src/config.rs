@@ -71,6 +71,7 @@ struct ConfigToml {
     authorized_fingerprints: Option<HashMap<String, String>>,
     crossing_effects: Option<input_emulation::CrossingSettings>,
     crossing_effect_sync: Option<crate::design_sync::Policy>,
+    clipboard_peer: Option<crate::clipboard::Peer>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -91,6 +92,7 @@ impl ConfigToml {
     fn without_crossing(mut self) -> Self {
         self.crossing_effects = None;
         self.crossing_effect_sync = None;
+        self.clipboard_peer = None;
         self
     }
 
@@ -589,11 +591,35 @@ impl Config {
         Ok(changed)
     }
 
+    pub(crate) fn clipboard_peer(&self) -> Option<crate::clipboard::Peer> {
+        self.config_toml.as_ref()?.clipboard_peer.clone()
+    }
+
+    pub(crate) fn set_clipboard_peer(&mut self, peer: Option<crate::clipboard::Peer>) {
+        self.config_toml
+            .get_or_insert_with(Default::default)
+            .clipboard_peer = peer;
+    }
+
+    pub(crate) fn save_clipboard_peer(
+        &mut self,
+        peer: Option<crate::clipboard::Peer>,
+    ) -> Result<(), io::Error> {
+        let old = self.config_toml.clone();
+        self.set_clipboard_peer(peer);
+        if let Err(error) = self.write_back() {
+            self.config_toml = old;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn save_pairing(
         &mut self,
         clients: Vec<ConfigClient>,
         fingerprints: HashMap<String, String>,
         crossing_sync: crate::design_sync::Policy,
+        repairing: Option<&str>,
     ) -> Result<(), io::Error> {
         let old = self.config_toml.clone();
         self.set_clients(clients);
@@ -602,6 +628,12 @@ impl Config {
             .as_mut()
             .expect("config")
             .crossing_effect_sync = Some(crossing_sync);
+        if self
+            .clipboard_peer()
+            .is_some_and(|peer| Some(peer.fingerprint.as_str()) == repairing)
+        {
+            self.config_toml.as_mut().expect("config").clipboard_peer = None;
+        }
         if let Err(error) = self.write_back() {
             self.config_toml = old;
             return Err(error);

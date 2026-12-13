@@ -248,6 +248,7 @@ impl HopscotApp {
 
     fn handle_event(&mut self, event: FrontendEvent, ctx: &egui::Context) {
         match event {
+            FrontendEvent::ClipboardStatus(_) | FrontendEvent::FileTransfer(_) => {}
             FrontendEvent::Capabilities(capabilities) => self.capabilities = capabilities,
             FrontendEvent::ManualPeerAdded(result) => {
                 self.adding_manual_peer = false;

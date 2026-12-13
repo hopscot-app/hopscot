@@ -59,7 +59,14 @@ pub enum ServiceError {
     Certificate(#[from] crypto::Error),
 }
 
+type TransferReply = (u64, Result<Vec<lan_mouse_ipc::TransferStatus>, String>);
+
 pub struct Service {
+    file_transfer: crate::file_transfer::FileTransfer,
+    transfer_reply_tx: tokio::sync::mpsc::Sender<TransferReply>,
+    transfer_reply_rx: tokio::sync::mpsc::Receiver<TransferReply>,
+    transfer_jobs: std::sync::Arc<tokio::sync::Semaphore>,
+    clipboard: crate::clipboard::Clipboard,
     /// configuration
     config: Config,
     /// input capture
@@ -125,9 +132,18 @@ impl Service {
         let frontend_listener = AsyncFrontendListener::new().await?;
 
         let authorized_keys = Arc::new(RwLock::new(config.authorized_fingerprints()));
-        // listener + connection
-        let listener =
-            LanMouseListener::new(config.port(), cert.clone(), authorized_keys.clone()).await?;
+        let clipboard = crate::clipboard::Clipboard::new(
+            public_key_fingerprint.clone(),
+            authorized_keys.clone(),
+            client_manager.clone(),
+        );
+        let listener = LanMouseListener::new(
+            config.port(),
+            cert.clone(),
+            authorized_keys.clone(),
+            clipboard.clone(),
+        )
+        .await?;
         let (rejected_tx, rejected_peers) = channel();
         let conn = LanMouseConnection::new(
             cert.clone(),
@@ -153,7 +169,13 @@ impl Service {
 
         let port = config.port();
         let (pairing_tx, pairing_rx) = channel();
+        let (transfer_reply_tx, transfer_reply_rx) = tokio::sync::mpsc::channel(8);
         let service = Self {
+            file_transfer: crate::file_transfer::FileTransfer::new(cert.clone()),
+            transfer_reply_tx,
+            transfer_reply_rx,
+            transfer_jobs: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
+            clipboard,
             config,
             capture,
             emulation,
@@ -178,6 +200,8 @@ impl Service {
             next_trigger_handle: 0,
             rejected_peers,
         };
+        service.reload_clipboard_settings();
+        service.reload_transfer_peers();
         Ok(service)
     }
 
@@ -194,9 +218,16 @@ impl Service {
             self.activate_client(handle);
         }
 
+        let clipboard = self.clipboard.clone();
+        let clipboard_worker = clipboard.run(self.certificate.clone());
+        tokio::pin!(clipboard_worker);
         loop {
             tokio::select! {
+                _ = &mut clipboard_worker => unreachable!("clipboard driver exited"),
                 request = self.frontend_listener.next() => self.handle_frontend_request(request).await,
+                Some((client, result)) = self.transfer_reply_rx.recv() => {
+                    let _ = self.frontend_listener.reply(client, FrontendEvent::FileTransfer(result)).await;
+                }
                 _ = self.frontend_event_pending.notified() => self.handle_frontend_pending().await,
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
@@ -208,7 +239,10 @@ impl Service {
                 }
                 change = self.config.changed() => match change {
                     Ok(true) => self.handle_config_change(),
-                    Ok(false) => self.reload_crossing_settings(),
+                    Ok(false) => {
+                        self.reload_crossing_settings();
+                        self.reload_clipboard_settings();
+                    },
                     Err(error) => log::warn!("could not reload config: {error}"),
                 },
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
@@ -218,6 +252,7 @@ impl Service {
         if let Some((_, cancel)) = self.pairing.take() {
             cancel.cancel();
         }
+        self.file_transfer.shutdown();
         log::info!("terminating service ...");
         log::debug!("terminating capture ...");
         self.capture.terminate().await;
@@ -238,6 +273,42 @@ impl Service {
             Err(e) => return log::error!("error receiving request: {e}"),
         };
         match request {
+            FrontendRequest::FileTransfer(command) => {
+                if let Some(client) = client {
+                    if let Ok(permit) = self.transfer_jobs.clone().try_acquire_owned() {
+                        let (service, port, reply) = (
+                            self.file_transfer.clone(),
+                            self.port,
+                            self.transfer_reply_tx.clone(),
+                        );
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            let result = service.command(command, port).await;
+                            let _ = reply.send((client, result)).await;
+                        });
+                    } else {
+                        let _ = self
+                            .frontend_listener
+                            .reply(
+                                client,
+                                FrontendEvent::FileTransfer(Err("file transfer is busy".into())),
+                            )
+                            .await;
+                    }
+                }
+            }
+            FrontendRequest::GetClipboardStatus | FrontendRequest::SetClipboardPeer(_) => {
+                let result = match request {
+                    FrontendRequest::SetClipboardPeer(peer) => self.set_clipboard_peer(peer),
+                    _ => Ok(self.clipboard.status()),
+                };
+                if let Some(client) = client {
+                    let _ = self
+                        .frontend_listener
+                        .reply(client, FrontendEvent::ClipboardStatus(result))
+                        .await;
+                }
+            }
             FrontendRequest::GetCapabilities => {
                 if let Some(client) = client {
                     self.frontend_listener
@@ -247,6 +318,8 @@ impl Service {
                                 alignment_offsets: true,
                                 pairing_codes: true,
                                 manual_peers: true,
+                                clipboard_sync: cfg!(any(target_os = "linux", windows)),
+                                file_transfer: cfg!(any(target_os = "linux", windows)),
                             }),
                         )
                         .await;
@@ -427,7 +500,7 @@ impl Service {
         let mut keys = self.authorized_keys.read().expect("lock").clone();
         let mut policy = self.config.crossing_sync();
         policy.record_pairing(&peer.fingerprint, hosting);
-        keys.entry(peer.fingerprint)
+        keys.entry(peer.fingerprint.clone())
             .or_insert_with(|| peer.address.ip().to_string());
         let mut clients = self.client_configs();
         let new_client = (!clients.iter().any(|c| {
@@ -450,10 +523,11 @@ impl Service {
         });
         clients.extend(new_client.iter().cloned());
         self.config
-            .save_pairing(clients, keys.clone(), policy)
+            .save_pairing(clients, keys.clone(), policy, Some(&peer.fingerprint))
             .map_err(|error| format!("could not save the paired peer: {error}"))?;
         *self.authorized_keys.write().expect("lock") = keys.clone();
         self.reload_crossing_settings();
+        self.reload_clipboard_settings();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
         if let Some(client) = new_client {
             let handle = self.client_manager.add_with_config(client);
@@ -507,7 +581,7 @@ impl Service {
         clients.push(client.clone());
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.config
-            .save_pairing(clients, keys, self.config.crossing_sync())
+            .save_pairing(clients, keys, self.config.crossing_sync(), None)
             .map_err(|error| format!("Could not save the device: {error}"))?;
         let handle = self.client_manager.add_with_config(client);
         let (config, state) = self.client_manager.get_state(handle).expect("new client");
@@ -567,15 +641,89 @@ impl Service {
             .unwrap()
             .clone_from(&authorized_keys);
         self.reload_crossing_settings();
+        self.reload_clipboard_settings();
         self.sync_frontend();
     }
 
+    fn reload_transfer_peers(&self) {
+        let policy = self.config.crossing_sync();
+        let peers = self
+            .authorized_keys
+            .read()
+            .expect("authorized keys")
+            .keys()
+            .filter(|fingerprint| policy.has_pairing(fingerprint))
+            .cloned()
+            .collect();
+        self.file_transfer.set_peers(peers);
+    }
+
     fn reload_crossing_settings(&self) {
+        self.reload_transfer_peers();
         crate::design_sync::configure(
             self.config.crossing_settings(),
             self.config.crossing_sync(),
             self.authorized_keys.clone(),
         );
+    }
+
+    fn reload_clipboard_settings(&self) {
+        let peer = self
+            .config
+            .clipboard_peer()
+            .filter(|peer| self.config.crossing_sync().has_pairing(&peer.fingerprint));
+        self.clipboard.configure(peer);
+    }
+
+    fn set_clipboard_peer(
+        &mut self,
+        peer: Option<(String, SocketAddr)>,
+    ) -> Result<lan_mouse_ipc::ClipboardStatus, String> {
+        let peer = if let Some((fingerprint, address)) = peer {
+            let fingerprint = fingerprint.to_ascii_lowercase();
+            if !self.config.crossing_sync().has_pairing(&fingerprint)
+                || !self
+                    .authorized_keys
+                    .read()
+                    .expect("lock")
+                    .contains_key(&fingerprint)
+            {
+                return Err(
+                    "clipboard requires the certificate fingerprint of a code-paired device".into(),
+                );
+            }
+            if !self
+                .client_manager
+                .clients()
+                .into_iter()
+                .any(|(config, state)| {
+                    config.port == address.port()
+                        && (state.ips.contains(&address.ip())
+                            || config.fix_ips.contains(&address.ip())
+                            || config
+                                .hostname
+                                .as_deref()
+                                .and_then(|host| host.parse().ok())
+                                == Some(address.ip()))
+                })
+            {
+                return Err(
+                    "clipboard requires the configured address and port of the selected device"
+                        .into(),
+                );
+            }
+            Some(crate::clipboard::Peer {
+                fingerprint,
+                address,
+            })
+        } else {
+            None
+        };
+        self.config
+            .save_clipboard_peer(peer)
+            .map_err(|error| format!("could not save clipboard preference: {error}"))?;
+        self.reload_clipboard_settings();
+        Ok(self.clipboard.status())
     }
 
     async fn handle_frontend_pending(&mut self) {
@@ -880,7 +1028,16 @@ impl Service {
 
     fn remove_authorized_key(&mut self, fp: String) {
         self.authorized_keys.write().expect("lock").remove(&fp);
+        if self
+            .config
+            .clipboard_peer()
+            .is_some_and(|peer| peer.fingerprint == fp)
+        {
+            self.config.set_clipboard_peer(None);
+            self.reload_clipboard_settings();
+        }
         crate::design_sync::refresh();
+        self.reload_transfer_peers();
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
     }
@@ -942,6 +1099,7 @@ impl Service {
 
     fn change_port(&mut self, port: u16) {
         if self.port != port {
+            self.file_transfer.disable();
             self.emulation.request_port_change(port);
         } else {
             self.notify_frontend(FrontendEvent::PortChanged(self.port, None));

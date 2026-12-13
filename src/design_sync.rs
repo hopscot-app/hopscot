@@ -30,6 +30,10 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
+    pub fn has_pairing(&self, fingerprint: &str) -> bool {
+        self.roles.contains_key(fingerprint)
+    }
+
     pub fn record_pairing(&mut self, fingerprint: &str, hosting: bool) {
         let role = if hosting {
             PeerRole::Follower
