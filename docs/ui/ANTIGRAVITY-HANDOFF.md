@@ -51,7 +51,7 @@ reduced motion. Preserve existing code, font and icon notices.
   expiry, cancellation, trust approval, and readable offline or failure states.
   Keep manual entry an optional fallback. Pairing belongs within Devices.
 - Settings: group design controls, local input preferences, and appropriate
-  window/tray preferences. Design shows **Glow, Beam, Aperture and Skin**
+  window/tray preferences. Design shows **Glow, Beam, Aperture, Skin and Film**
   in the current preview. Use Beamer **v1.5.21** as the effect catalog reference.
   Plan effect-specific settings, a Shared default and an Individual option,
   reset, and a preview. The laptop that displays the pairing code owns the

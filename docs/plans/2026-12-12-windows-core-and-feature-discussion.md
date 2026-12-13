@@ -162,3 +162,11 @@ geometry still while they fade. The departure-side pressure buildup remains
 pending. [Pinned Skin source](https://github.com/kalkman-code/beamer/blob/e918475585904f76948df9cd4d8cee9bd6433d5b/core/fx_membrane.py)
 
 Two Portals is retired. An existing preset selecting it falls back to Aperture.
+
+### Film
+
+Select `style = "film"` in a Shared or Individual profile. Film uses the
+Beamer 1.5.21 reference's 550 ms departure, four retracting fringes, 700 ms
+arrival, and two staggered ripples. The `film` table has independent size,
+outline, color, brightness and duration controls. The departure pressure ticks
+remain pending, so all four fringes enter at the confirmed handoff.

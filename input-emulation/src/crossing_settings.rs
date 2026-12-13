@@ -20,6 +20,7 @@ pub enum CrossingStyle {
     Glow,
     Beam,
     Skin,
+    Film,
     Off,
 }
 
@@ -105,6 +106,8 @@ pub struct CrossingPreset {
     pub beam: EdgeLightSettings,
     #[serde(skip_serializing_if = "ApertureSettings::is_default")]
     pub skin: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub film: ApertureSettings,
     #[serde(
         rename = "two_portals",
         skip_serializing,
@@ -146,6 +149,7 @@ impl CrossingPreset {
     pub fn bounded(mut self) -> Self {
         self.aperture.bounded();
         self.skin.bounded();
+        self.film.bounded();
         for edge_light in [&mut self.glow, &mut self.beam] {
             edge_light.appearance.bounded();
             edge_light.width = bounded(edge_light.width, 0.5, 2.0);
@@ -166,6 +170,7 @@ pub fn set_crossing_settings(settings: Option<CrossingSettings>) {
                 Ok("glow") => CrossingStyle::Glow,
                 Ok("beam") => CrossingStyle::Beam,
                 Ok("skin") => CrossingStyle::Skin,
+                Ok("film") => CrossingStyle::Film,
                 _ => CrossingStyle::Aperture,
             },
             ..Default::default()

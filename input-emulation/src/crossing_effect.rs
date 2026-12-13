@@ -9,8 +9,8 @@ use crate::crossing_settings::{
 };
 use input_event::screen_edge::{Monitor, landing_point};
 
-#[path = "crossing_skin.rs"]
-mod skin;
+#[path = "crossing_membrane.rs"]
+mod membrane;
 
 pub(crate) const DURATION: f32 = 0.62;
 fn pixel(appearance: CrossingAppearance, colour: f32, alpha: f32) -> u32 {
@@ -220,6 +220,7 @@ impl CrossingEffect {
             CrossingStyle::Glow => preset.glow.width,
             CrossingStyle::Beam => preset.beam.width,
             CrossingStyle::Skin => preset.skin.size,
+            CrossingStyle::Film => preset.film.size,
             CrossingStyle::Aperture => preset.aperture.size,
         };
         aperture.scale *= size;
@@ -230,7 +231,7 @@ impl CrossingEffect {
         match self.preset.style {
             CrossingStyle::Glow => GLOW_DURATION * self.preset.glow.appearance.duration,
             CrossingStyle::Beam => BEAM_DURATION * self.preset.beam.appearance.duration,
-            CrossingStyle::Skin => self.skin().duration(),
+            CrossingStyle::Skin | CrossingStyle::Film => self.membrane().duration(),
             _ => DURATION * self.preset.aperture.appearance.duration,
         }
     }
@@ -239,7 +240,7 @@ impl CrossingEffect {
         let reach = match self.preset.style {
             CrossingStyle::Glow => 1.0,
             CrossingStyle::Beam => 0.45,
-            CrossingStyle::Skin => return self.skin().bounds(),
+            CrossingStyle::Skin | CrossingStyle::Film => return self.membrane().bounds(),
             _ => return self.aperture.bounds(self.preset.aperture.outline),
         };
         let d = self.aperture.display;
@@ -252,13 +253,19 @@ impl CrossingEffect {
         }
     }
 
-    fn skin(&self) -> skin::Skin {
-        skin::Skin::new(self.aperture, self.preset.skin)
+    fn membrane(&self) -> membrane::Membrane {
+        let film = self.preset.style == CrossingStyle::Film;
+        let settings = if film {
+            self.preset.film
+        } else {
+            self.preset.skin
+        };
+        membrane::Membrane::new(self.aperture, settings, film)
     }
 
     pub fn paint(&self, pixels: &mut [u32], elapsed: f32) {
-        if self.preset.style == CrossingStyle::Skin {
-            self.skin().paint(pixels, elapsed);
+        if matches!(self.preset.style, CrossingStyle::Skin | CrossingStyle::Film) {
+            self.membrane().paint(pixels, elapsed);
             return;
         }
         if self.preset.style == CrossingStyle::Beam {

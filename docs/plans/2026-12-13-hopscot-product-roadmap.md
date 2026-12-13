@@ -44,8 +44,10 @@ Keep one active cursor handoff, with the existing emergency release chord.
 - [ ] Add a pressure event model that observes input without delaying handoff.
   Test reset on abort, retreat and disconnect.
 - [x] Port Skin's retracting hairline and healing ripple from Beamer 1.5.21.
-- [ ] Verify Skin visually on both laptops. Film is next.
-- [ ] Port the remaining 14 crossing styles from the visible Beamer 1.5.21
+- [x] User verified Skin visually on Linux and Windows.
+- [x] Port Film with its four departing fringes and paired arrival ripples.
+- [ ] Verify Film visually on both laptops. Rupture is next.
+- [ ] Port the remaining 13 crossing styles from the visible Beamer 1.5.21
   catalog (tag `v1.5.21`, commit `e918475`). Compare representative frames and
   timing to that release and test reduced motion, focus and click-through.
 - [ ] Record peak frame times at 1080p and 4K with default and largest settings.
@@ -130,12 +132,12 @@ measurement before attributing any observed gap to a renderer or toolkit.
 
 Track the styles visible in Beamer 1.5.21, in gallery order:
 
-- [ ] Film, Rupture
+- [ ] Rupture
 - [ ] Flint, Filings, Discharge
 - [ ] Rule, Gauge, Rangefinder
 - [ ] Crease, Pleat, Concertina
 - [ ] Thread, Weave, Jacquard
 
-The initial set is Glow, Beam, Aperture and Skin. Ring is a switch arrival
+The initial set is Glow, Beam, Aperture, Skin and Film. Ring is a switch arrival
 effect and needs a separate trigger. Two Portals came from a newer source
 snapshot and is outside the 1.5.21 catalog.
