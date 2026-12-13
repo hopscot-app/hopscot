@@ -154,11 +154,23 @@ pub(crate) fn reply(fingerprint: &str) -> Option<Vec<u8>> {
     {
         return None;
     }
-    let mut frame = vec![PRESET];
-    let text = toml::to_string(&design.settings?.shared.bounded()).ok()?;
+    preset_frame(design.settings?.shared.bounded())
+}
+
+fn preset_frame(preset: CrossingPreset) -> Option<Vec<u8>> {
+    let mut text = toml::to_string(&preset).ok()?;
+    if text.len() >= MAX_FRAME {
+        // Large catalogs may exceed one datagram. Send the selected effect and its settings.
+        let mut value = toml::Value::try_from(preset).ok()?;
+        let table = value.as_table_mut()?;
+        let selected = table.get("style")?.as_str()?.to_owned();
+        table.retain(|key, _| key == "style" || key == &selected);
+        text = toml::to_string(&value).ok()?;
+    }
     if text.len() >= MAX_FRAME {
         return None;
     }
+    let mut frame = vec![PRESET];
     frame.extend(text.as_bytes());
     Some(frame)
 }
@@ -235,6 +247,41 @@ impl Link {
 mod tests {
     use super::*;
     use input_emulation::CrossingStyle;
+
+    #[test]
+    fn oversized_presets_share_the_selected_style_without_exceeding_the_frame() {
+        let style = CrossingStyle::Jacquard;
+        let settings = input_emulation::ApertureSettings {
+            size: 1.25,
+            outline: 1.5,
+            ..Default::default()
+        };
+        let mut preset = CrossingPreset::default();
+        preset.style = style;
+        for draft in [
+            &mut preset.flint,
+            &mut preset.filings,
+            &mut preset.discharge,
+            &mut preset.rule,
+            &mut preset.gauge,
+            &mut preset.rangefinder,
+            &mut preset.crease,
+            &mut preset.pleat,
+            &mut preset.concertina,
+            &mut preset.thread,
+            &mut preset.weave,
+            &mut preset.jacquard,
+        ] {
+            *draft = settings;
+        }
+        assert!(toml::to_string(&preset).unwrap().len() >= MAX_FRAME);
+        let frame = preset_frame(preset).unwrap();
+        assert!(frame.len() <= MAX_FRAME);
+        let received: CrossingPreset =
+            toml::from_str(std::str::from_utf8(&frame[1..]).unwrap()).unwrap();
+        assert_eq!(received.style, style);
+        assert_eq!(received.jacquard, settings);
+    }
 
     #[test]
     fn shared_design_requires_explicit_approval_and_the_paired_source() {

@@ -47,9 +47,11 @@ Keep one active cursor handoff, with the existing emergency release chord.
 - [x] User verified Skin visually on Linux and Windows.
 - [x] Port Film with its four departing fringes and paired arrival ripples.
 - [ ] Verify Film visually on both laptops. Rupture follows Film.
-- [ ] Port the remaining 11 crossing styles from the visible Beamer 1.5.21
-  catalog (tag `v1.5.21`, commit `e918475`). Compare representative frames and
-  timing to that release and test reduced motion, focus and click-through.
+- [x] Implement the 18 edge-crossing styles in the Beamer 1.5.21 catalog
+  (tag `v1.5.21`, commit `e918475`) and exercise the actual renderer in a local
+  playground.
+- [ ] Compare representative frames and timing to the reference. Test reduced
+  motion, focus and click-through on the platform overlays.
 - [ ] Record peak frame times at 1080p and 4K with default and largest settings.
   Fix Aperture’s 4K frame cost before declaring 60 Hz parity. Test Linux with
   and without XWayland and treat native Wayland rendering as its own milestone.
@@ -134,10 +136,20 @@ Track the styles visible in Beamer 1.5.21, in gallery order:
 
 - [x] Rupture port. User saw a mismatch with Beamer. Compare the rendered effect to 1.5.21 before marking visual parity.
 - [x] Flint port. Live visual check pending.
-- [ ] Filings, Discharge
-- [ ] Rule, Gauge, Rangefinder
-- [ ] Crease, Pleat, Concertina
-- [ ] Thread, Weave, Jacquard
+- [x] Filings, Discharge
+- [x] Rule, Gauge, Rangefinder
+- [x] Crease, Pleat, Concertina
+- [x] Thread, Weave, Jacquard
+
+Run the standalone playground from the repository root.
+
+```sh
+cargo run --locked --manifest-path hopscot-ui/Cargo.toml --example crossing_playground
+```
+
+Hover at the seam or cross it in either direction. Use Previous and Next to
+step through the catalog. Controls edit local, per-effect drafts. The window
+uses the production rasterizer and requires no daemon or second laptop.
 
 The initial set is Glow, Beam, Aperture, Skin, Film, Rupture and Flint. Ring is a switch arrival
 effect and needs a separate trigger. Two Portals came from a newer source

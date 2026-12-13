@@ -9,10 +9,12 @@ use crate::crossing_settings::{
 };
 use input_event::screen_edge::{Monitor, landing_point};
 
-#[path = "crossing_flint.rs"]
-mod flint;
 #[path = "crossing_membrane.rs"]
 mod membrane;
+#[path = "crossing_pattern.rs"]
+mod pattern;
+#[path = "crossing_sparks.rs"]
+mod sparks;
 
 pub(crate) const DURATION: f32 = 0.62;
 fn pixel(appearance: CrossingAppearance, colour: f32, alpha: f32) -> u32 {
@@ -214,8 +216,11 @@ pub(crate) struct CrossingEffect {
 }
 
 impl CrossingEffect {
-    pub fn selected(mut aperture: Aperture) -> Option<Self> {
-        let preset = crossing_preset();
+    pub fn selected(aperture: Aperture) -> Option<Self> {
+        Self::with_preset(aperture, crossing_preset())
+    }
+
+    fn with_preset(mut aperture: Aperture, preset: CrossingPreset) -> Option<Self> {
         let size = match preset.style {
             CrossingStyle::Off => return None,
             CrossingStyle::Glow | CrossingStyle::Beam if !aperture.departing => return None,
@@ -225,15 +230,23 @@ impl CrossingEffect {
             CrossingStyle::Film => preset.film.size,
             CrossingStyle::Rupture => preset.rupture.size,
             CrossingStyle::Flint => preset.flint.size,
+            CrossingStyle::Filings => preset.filings.size,
+            CrossingStyle::Discharge => preset.discharge.size,
             CrossingStyle::Aperture => preset.aperture.size,
+            style => Self::pattern_settings(preset, style).size,
         };
         aperture.scale *= size;
         Some(Self { aperture, preset })
     }
 
     pub fn duration(&self) -> f32 {
+        if let Some(pattern) = self.pattern() {
+            return pattern.duration();
+        }
         match self.preset.style {
-            CrossingStyle::Flint => self.flint().duration(),
+            CrossingStyle::Flint | CrossingStyle::Filings | CrossingStyle::Discharge => {
+                self.sparks().duration()
+            }
             CrossingStyle::Glow => GLOW_DURATION * self.preset.glow.appearance.duration,
             CrossingStyle::Beam => BEAM_DURATION * self.preset.beam.appearance.duration,
             CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture => {
@@ -244,8 +257,13 @@ impl CrossingEffect {
     }
 
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
+        if let Some(pattern) = self.pattern() {
+            return pattern.bounds();
+        }
         let reach = match self.preset.style {
-            CrossingStyle::Flint => return self.flint().bounds(),
+            CrossingStyle::Flint | CrossingStyle::Filings | CrossingStyle::Discharge => {
+                return self.sparks().bounds();
+            }
             CrossingStyle::Glow => 1.0,
             CrossingStyle::Beam => 0.45,
             CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture => {
@@ -272,13 +290,60 @@ impl CrossingEffect {
         membrane::Membrane::new(self.aperture, settings, self.preset.style)
     }
 
-    fn flint(&self) -> flint::Flint {
-        flint::Flint::new(self.aperture, self.preset.flint)
+    fn pattern_settings(preset: CrossingPreset, style: CrossingStyle) -> crate::ApertureSettings {
+        match style {
+            CrossingStyle::Rule => preset.rule,
+            CrossingStyle::Gauge => preset.gauge,
+            CrossingStyle::Rangefinder => preset.rangefinder,
+            CrossingStyle::Crease => preset.crease,
+            CrossingStyle::Pleat => preset.pleat,
+            CrossingStyle::Concertina => preset.concertina,
+            CrossingStyle::Thread => preset.thread,
+            CrossingStyle::Weave => preset.weave,
+            CrossingStyle::Jacquard => preset.jacquard,
+            _ => unreachable!(),
+        }
+    }
+
+    fn pattern(&self) -> Option<pattern::Pattern> {
+        let style = self.preset.style;
+        match style {
+            CrossingStyle::Rule
+            | CrossingStyle::Gauge
+            | CrossingStyle::Rangefinder
+            | CrossingStyle::Crease
+            | CrossingStyle::Pleat
+            | CrossingStyle::Concertina
+            | CrossingStyle::Thread
+            | CrossingStyle::Weave
+            | CrossingStyle::Jacquard => Some(pattern::Pattern::new(
+                self.aperture,
+                Self::pattern_settings(self.preset, style),
+                style,
+            )),
+            _ => None,
+        }
+    }
+
+    fn sparks(&self) -> sparks::Sparks {
+        let (settings, profile) = match self.preset.style {
+            CrossingStyle::Filings => (self.preset.filings, sparks::Profile::FILINGS),
+            CrossingStyle::Discharge => (self.preset.discharge, sparks::Profile::DISCHARGE),
+            _ => (self.preset.flint, sparks::Profile::FLINT),
+        };
+        sparks::Sparks::new(self.aperture, settings, profile)
     }
 
     pub fn paint(&self, pixels: &mut [u32], elapsed: f32) {
-        if self.preset.style == CrossingStyle::Flint {
-            self.flint().paint(pixels, elapsed);
+        if let Some(pattern) = self.pattern() {
+            pattern.paint(pixels, elapsed);
+            return;
+        }
+        if matches!(
+            self.preset.style,
+            CrossingStyle::Flint | CrossingStyle::Filings | CrossingStyle::Discharge
+        ) {
+            self.sparks().paint(pixels, elapsed);
             return;
         }
         if matches!(
@@ -408,6 +473,67 @@ impl CrossingEffect {
 const GLOW_DURATION: f32 = 0.18;
 const BEAM_DURATION: f32 = 0.6;
 
+/// An in-window crossing, using the same rasterizer and preset as the real overlay.
+#[cfg(feature = "crossing-preview")]
+pub struct CrossingPreview(CrossingEffect);
+
+#[cfg(feature = "crossing-preview")]
+impl CrossingPreview {
+    pub fn new(
+        size: [u16; 2],
+        edge: Edge,
+        fraction: u16,
+        departing: bool,
+        dark: bool,
+        reduced_motion: bool,
+        preset: CrossingPreset,
+    ) -> Option<Self> {
+        let display = Monitor {
+            left: 0,
+            top: 0,
+            right: i32::from(size[0].min(4096)),
+            bottom: i32::from(size[1].min(4096)),
+        };
+        if display.right < 2 || display.bottom < 2 {
+            return None;
+        }
+        let mut point = landing_point(&[display], edge, fraction)?;
+        if departing {
+            match edge {
+                Edge::Left => point.0 = display.left,
+                Edge::Right => point.0 = display.right - 1,
+                Edge::Top => point.1 = display.top,
+                Edge::Bottom => point.1 = display.bottom - 1,
+            }
+        }
+        CrossingEffect::with_preset(
+            Aperture {
+                display,
+                point,
+                edge,
+                departing,
+                dark,
+                reduced_motion,
+                scale: reference_scale(display, 1.0),
+            },
+            preset.bounded(),
+        )
+        .map(Self)
+    }
+
+    pub fn duration(&self) -> f32 {
+        self.0.duration()
+    }
+
+    /// Paint premultiplied ARGB pixels and return the painted rectangle in panel pixels.
+    pub fn paint(&self, pixels: &mut Vec<u32>, elapsed: f32) -> [i32; 4] {
+        let (left, top, right, bottom) = self.0.bounds();
+        pixels.resize(((right - left) * (bottom - top)) as usize, 0);
+        self.0.paint(pixels, elapsed);
+        [left, top, right, bottom]
+    }
+}
+
 pub(crate) fn select_display(
     monitors: &[Monitor],
     edge: Edge,
@@ -442,6 +568,74 @@ pub(crate) fn select_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_styles_paint_and_clear_on_every_edge_in_both_directions() {
+        use CrossingStyle::{
+            Concertina, Crease, Discharge, Filings, Gauge, Jacquard, Pleat, Rangefinder, Rule,
+            Thread, Weave,
+        };
+        let styles = [
+            Filings,
+            Discharge,
+            Rule,
+            Gauge,
+            Rangefinder,
+            Crease,
+            Pleat,
+            Concertina,
+            Thread,
+            Weave,
+            Jacquard,
+        ];
+        let mut signatures = std::collections::HashSet::new();
+        for style in styles {
+            for edge in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+                for departing in [true, false] {
+                    let display = Monitor {
+                        left: 0,
+                        top: 0,
+                        right: 300,
+                        bottom: 220,
+                    };
+                    let effect = CrossingEffect::with_preset(
+                        Aperture {
+                            display,
+                            point: landing_point(&[display], edge, u16::MAX / 2).unwrap(),
+                            edge,
+                            departing,
+                            reduced_motion: false,
+                            dark: true,
+                            scale: 0.7,
+                        },
+                        CrossingPreset {
+                            style,
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    let (left, top, right, bottom) = effect.bounds();
+                    assert!(left >= 0 && top >= 0 && right <= 300 && bottom <= 220);
+                    assert!(right > left && bottom > top);
+                    let mut pixels = vec![0; ((right - left) * (bottom - top)) as usize];
+                    effect.paint(&mut pixels, 0.09);
+                    let painted = pixels.iter().filter(|&&p| p != 0).count();
+                    assert!(painted > 0, "{style:?} {edge:?} departing={departing}");
+                    if matches!(edge, Edge::Left) && departing {
+                        let signature = pixels
+                            .iter()
+                            .fold(0_u64, |a, &v| a.rotate_left(5) ^ u64::from(v));
+                        assert!(
+                            signatures.insert(signature),
+                            "duplicate frame for {style:?}"
+                        );
+                    }
+                    effect.paint(&mut pixels, effect.duration());
+                    assert!(pixels.iter().all(|&p| p == 0));
+                }
+            }
+        }
+    }
 
     #[test]
     fn beam_comet_leads_the_wall_light_and_clears_after_runoff() {

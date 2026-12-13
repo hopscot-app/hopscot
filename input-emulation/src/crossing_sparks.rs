@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Flint adapted from Beamer by Toby George Read Kalkman (Kalkman Code).
+// Flint, Filings, and Discharge adapted from Beamer by Toby George Read Kalkman (Kalkman Code).
 // https://github.com/kalkman-code/beamer/blob/e918475585904f76948df9cd4d8cee9bd6433d5b/core/fx_sparks.py
 
 use super::{Aperture, Edge, membrane::composite, pixel};
@@ -7,7 +7,85 @@ use crate::crossing_settings::ApertureSettings;
 
 type Point = (f32, f32);
 
-pub(super) struct Flint {
+#[derive(Clone, Copy)]
+pub(super) struct Profile {
+    gather: u32,
+    radius: f32,
+    half_streak: f32,
+    implode: f32,
+    core: f32,
+    flash: f32,
+    depart: f32,
+    arrive: f32,
+    count: u32,
+    velocity: f32,
+    drag: f32,
+    gravity: f32,
+    life: f32,
+    pop: f32,
+    still: (u32, f32, f32),
+    branches: u32,
+}
+
+impl Profile {
+    pub const FLINT: Self = Self {
+        gather: 8,
+        radius: 40.0,
+        half_streak: 3.5,
+        implode: 0.14,
+        core: 13.0,
+        flash: 0.0,
+        depart: 0.4,
+        arrive: 0.45,
+        count: 12,
+        velocity: 420.0,
+        drag: 7.0,
+        gravity: 260.0,
+        life: 0.45,
+        pop: 11.0,
+        still: (5, 8.0, 16.0),
+        branches: 0,
+    };
+    pub const FILINGS: Self = Self {
+        gather: 24,
+        radius: 72.0,
+        half_streak: 5.25,
+        implode: 0.20,
+        core: 18.0,
+        flash: 70.0,
+        depart: 0.55,
+        arrive: 0.65,
+        count: 26,
+        velocity: 500.0,
+        drag: 6.5,
+        gravity: 320.0,
+        life: 0.62,
+        pop: 20.0,
+        still: (9, 12.0, 26.0),
+        branches: 0,
+    };
+    pub const DISCHARGE: Self = Self {
+        gather: 40,
+        radius: 104.0,
+        half_streak: 7.0,
+        implode: 0.24,
+        core: 26.0,
+        flash: 120.0,
+        depart: 0.75,
+        arrive: 0.78,
+        count: 30,
+        velocity: 600.0,
+        drag: 6.0,
+        gravity: 260.0,
+        life: 0.72,
+        pop: 30.0,
+        still: (13, 14.0, 34.0),
+        branches: 9,
+    };
+}
+
+pub(super) struct Sparks {
+    profile: Profile,
     geometry: Aperture,
     settings: ApertureSettings,
     origin: Point,
@@ -15,8 +93,8 @@ pub(super) struct Flint {
     corner: bool,
 }
 
-impl Flint {
-    pub fn new(geometry: Aperture, settings: ApertureSettings) -> Self {
+impl Sparks {
+    pub fn new(geometry: Aperture, settings: ApertureSettings, profile: Profile) -> Self {
         let g = geometry;
         let d = g.display;
         let mut origin = (g.point.0 as f32, g.point.1 as f32);
@@ -63,6 +141,7 @@ impl Flint {
             origin = add(origin, normal, g.scale);
         }
         Self {
+            profile,
             geometry,
             settings,
             origin,
@@ -72,7 +151,11 @@ impl Flint {
     }
 
     fn authored_duration(&self) -> f32 {
-        if self.geometry.departing { 0.4 } else { 0.45 }
+        if self.geometry.departing {
+            self.profile.depart
+        } else {
+            self.profile.arrive
+        }
     }
 
     pub fn duration(&self) -> f32 {
@@ -81,10 +164,15 @@ impl Flint {
 
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
         let d = self.geometry.display;
-        let reach = if self.geometry.reduced_motion || self.geometry.departing {
-            27.0
-        } else {
+        let p = self.profile;
+        let reach = if self.geometry.reduced_motion {
+            (p.still.2 * 1.55).max(27.0)
+        } else if self.geometry.departing {
+            (p.radius * 0.4 + p.half_streak + 7.0).max(p.flash + 4.0)
+        } else if p.flash == 0.0 {
             90.0
+        } else {
+            p.velocity / p.drag + 0.5 * p.gravity * p.life.powi(2) + 8.0
         };
         let pad = (reach + self.settings.outline * 2.0) * self.geometry.scale;
         let (x, y) = self.origin;
@@ -103,6 +191,7 @@ impl Flint {
         }
         let t = elapsed / self.settings.appearance.duration;
         let g = self.geometry;
+        let p = self.profile;
         let scale = g.scale;
         let start = self.origin;
         let spread = if self.corner { 0.66 } else { 1.34 };
@@ -118,19 +207,22 @@ impl Flint {
         };
         if g.reduced_motion {
             let length = if g.departing {
-                (8.0, 16.0)
+                (p.still.1, p.still.2)
             } else {
-                (12.0, 24.0)
+                (p.still.1 * 1.5, p.still.2 * 1.5)
             };
             let fade = if g.departing {
-                1.0 - t / 0.4
+                1.0 - t / p.depart
             } else if t < 0.08 {
                 0.35 + 0.65 * t / 0.08
             } else {
-                1.0 - unit((t - 0.08) / 0.37)
+                1.0 - unit((t - 0.08) / (p.arrive - 0.08))
             };
-            for i in 0..5 {
-                let direction = rotate(self.normal, spread * 0.92 * (i as f32 * 0.5 - 1.0));
+            for i in 0..p.still.0 {
+                let direction = rotate(
+                    self.normal,
+                    spread * 0.92 * (2.0 * i as f32 / (p.still.0 - 1) as f32 - 1.0),
+                );
                 let end = if i % 2 == 0 {
                     length.1
                 } else {
@@ -147,7 +239,11 @@ impl Flint {
                 pixels,
                 start,
                 start,
-                (if g.departing { 9.1 } else { 8.8 }) * scale,
+                (if g.departing {
+                    p.core * 0.7
+                } else {
+                    p.pop * 0.8
+                }) * scale,
                 fade * if g.departing { 0.8 } else { 0.9 },
                 true,
             );
@@ -160,19 +256,19 @@ impl Flint {
                 false,
             );
         } else if g.departing {
-            let u = unit(t / 0.14);
+            let u = unit(t / p.implode);
             if u < 1.0 {
                 let sink = add(start, self.normal, -9.0 * scale);
-                for i in 0..8 {
+                for i in 0..p.gather {
                     let dir = rotate(self.normal, (2.0 * hash(i * 7 + 1) - 1.0) * spread);
                     let q = add(
                         start,
                         dir,
-                        16.0 * (0.3 + 0.7 * hash(i * 7 + 2).sqrt()) * scale,
+                        p.radius * 0.4 * (0.3 + 0.7 * hash(i * 7 + 2).sqrt()) * scale,
                     );
                     let dx = sink.0 - q.0;
                     let dy = sink.1 - q.1;
-                    let k = 3.5 * (1.0 - u) * scale / dx.hypot(dy).max(f32::EPSILON);
+                    let k = p.half_streak * (1.0 - u) * scale / dx.hypot(dy).max(f32::EPSILON);
                     stroke(
                         add(add(q, (dx, dy), (u - 0.32).max(0.0).powi(2)), (dx, dy), -k),
                         add(add(q, (dx, dy), u * u), (dx, dy), k),
@@ -180,16 +276,71 @@ impl Flint {
                         1.0,
                     );
                 }
+                if p.branches > 0 {
+                    let tangent = (-self.normal.1, self.normal.0);
+                    for i in 0..8 {
+                        let side = if i % 2 == 0 { 1.0 } else { -1.0 };
+                        let distance = p.radius * 1.3 * (1.0 - (hash(i * 5 + 200) + 1.7).fract());
+                        let at = |d| {
+                            add(
+                                add(start, self.normal, 2.5 * scale),
+                                tangent,
+                                side * d * scale,
+                            )
+                        };
+                        stroke(
+                            at(distance * (1.0 - unit(u - 0.35).powi(2)) + 4.0),
+                            at(distance * (1.0 - u * u)),
+                            1.5,
+                            1.0 - 0.5 * u,
+                        );
+                    }
+                }
+            }
+            if p.branches > 0 && t < 0.14 {
+                let tangent = (-self.normal.1, self.normal.0);
+                for (index, side) in [-1.0, 1.0].into_iter().enumerate() {
+                    let from = add(start, tangent, side * p.flash * 0.8 * scale);
+                    let delta = (start.0 - from.0, start.1 - from.1);
+                    let mut previous = from;
+                    for step in 1..=7 {
+                        let fraction = step as f32 / 7.0;
+                        let offset = (hash((40 + index as u32) * 13 + step) * 2.0 - 1.0)
+                            * 14.0
+                            * scale
+                            * (std::f32::consts::PI * fraction).sin();
+                        let next = add(add(from, delta, fraction), self.normal, offset);
+                        stroke(previous, next, 1.1, 1.0 - t / 0.14);
+                        previous = next;
+                    }
+                }
+            }
+            let fade = 1.0 - t / p.depart;
+            let tangent = (-self.normal.1, self.normal.0);
+            let flash = p.flash * (1.0 - unit(t / (p.depart * 0.85))).powi(3) * scale;
+            if flash > 0.5 {
+                for side in [-1.0, 1.0] {
+                    for index in 0..8 {
+                        let from = index as f32 / 8.0;
+                        let to = (index + 1) as f32 / 8.0;
+                        stroke(
+                            add(start, tangent, side * from * flash),
+                            add(start, tangent, side * to * flash),
+                            2.0,
+                            fade * (1.0 - from),
+                        );
+                    }
+                }
             }
             self.draw(
                 pixels,
                 start,
                 start,
-                16.9 * (1.0 - unit(t / 0.24).powi(2)) * scale,
+                p.core * 1.3 * (1.0 - unit(t / (p.implode + 0.1)).powi(2)) * scale,
                 1.0,
                 true,
             );
-            let fade = 1.0 - t / 0.4;
+            let fade = 1.0 - t / p.depart;
             self.draw(pixels, start, start, 3.0 * fade * scale, fade, false);
         } else {
             let pop = unit(t / 0.16);
@@ -197,24 +348,49 @@ impl Flint {
                 pixels,
                 start,
                 start,
-                11.0 * (0.35 + 0.65 * (1.0 - (1.0 - pop).powi(3))) * scale,
+                p.pop * (0.35 + 0.65 * (1.0 - (1.0 - pop).powi(3))) * scale,
                 1.0 - pop,
                 true,
             );
-            for i in 0..12 {
+            for i in 0..p.count {
                 let n = i * 5 + 101;
                 let age = t - hash(n + 3) * 0.04;
-                let life = 0.45 * (0.5 + 0.5 * hash(n + 2));
-                if age <= 0.0 || age >= life {
+                let life = p.life * (0.5 + 0.5 * hash(n + 2));
+                if age <= 0.0 {
                     continue;
                 }
                 let direction = rotate(
                     self.normal,
                     (2.0 * hash(n) - 1.0) * spread * if self.corner { 1.0 } else { 0.86 },
                 );
-                let velocity = 420.0 * (0.5 + 0.5 * hash(n + 1));
-                let head = spark(start, direction, velocity, age, scale);
-                let tail = spark(start, direction, velocity, (age - 0.045).max(0.0), scale);
+                let velocity = p.velocity * (0.5 + 0.5 * hash(n + 1));
+                let spark = |origin, dir, v, time| spark(origin, dir, v, time, scale, p);
+                if i < p.branches {
+                    let split = life * 0.42;
+                    let branch_age = age - split;
+                    let branch_life = life * 0.55;
+                    if branch_age > 0.0 && branch_age < branch_life {
+                        let origin = spark(start, direction, velocity, split);
+                        let speed = velocity * (-p.drag * split).exp() * 0.45;
+                        let fade = 1.0 - branch_age / branch_life;
+                        for side in [-1.0, 1.0] {
+                            let dir = rotate(direction, side * (0.5 + 0.4 * hash(n + 3)));
+                            self.draw(
+                                pixels,
+                                spark(origin, dir, speed, (branch_age - 0.03).max(0.0)),
+                                spark(origin, dir, speed, branch_age),
+                                (0.8 + 0.6 * fade) * scale * self.settings.outline * 0.5,
+                                fade,
+                                false,
+                            );
+                        }
+                    }
+                }
+                if age >= life {
+                    continue;
+                }
+                let head = spark(start, direction, velocity, age);
+                let tail = spark(start, direction, velocity, (age - 0.045).max(0.0));
                 let fade = 1.0 - age / life;
                 let flick = if i % 3 != 0 {
                     1.0
@@ -296,13 +472,13 @@ fn rotate(n: Point, angle: f32) -> Point {
     let (sin, cos) = angle.sin_cos();
     (n.0 * cos - n.1 * sin, n.0 * sin + n.1 * cos)
 }
-fn spark(origin: Point, dir: Point, velocity: f32, t: f32, scale: f32) -> Point {
+fn spark(origin: Point, dir: Point, velocity: f32, t: f32, scale: f32, p: Profile) -> Point {
     let pos = add(
         origin,
         dir,
-        velocity / 7.0 * (1.0 - (-7.0 * t).exp()) * scale,
+        velocity / p.drag * (1.0 - (-p.drag * t).exp()) * scale,
     );
-    (pos.0, pos.1 + 130.0 * t * t * scale)
+    (pos.0, pos.1 + 0.5 * p.gravity * t * t * scale)
 }
 fn hash(n: u32) -> f32 {
     let x = (f64::from(n) * 127.1 + 311.7).sin() * 43758.5453;
@@ -320,7 +496,7 @@ mod tests {
     #[test]
     fn flint_has_a_bounded_fan_and_finishes_transparent() {
         for departing in [true, false] {
-            let effect = Flint::new(
+            let effect = Sparks::new(
                 Aperture {
                     display: Monitor {
                         left: 0,
@@ -336,6 +512,7 @@ mod tests {
                     scale: 1.0,
                 },
                 ApertureSettings::default(),
+                Profile::FLINT,
             );
             let (l, t, r, b) = effect.bounds();
             assert_eq!(effect.duration(), if departing { 0.4 } else { 0.45 });

@@ -23,6 +23,17 @@ pub enum CrossingStyle {
     Film,
     Rupture,
     Flint,
+    Filings,
+    Discharge,
+    Rule,
+    Gauge,
+    Rangefinder,
+    Crease,
+    Pleat,
+    Concertina,
+    Thread,
+    Weave,
+    Jacquard,
     Off,
 }
 
@@ -114,6 +125,28 @@ pub struct CrossingPreset {
     pub rupture: ApertureSettings,
     #[serde(skip_serializing_if = "ApertureSettings::is_default")]
     pub flint: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub filings: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub discharge: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub rule: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub gauge: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub rangefinder: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub crease: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub pleat: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub concertina: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub thread: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub weave: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub jacquard: ApertureSettings,
     #[serde(
         rename = "two_portals",
         skip_serializing,
@@ -158,6 +191,17 @@ impl CrossingPreset {
         self.film.bounded();
         self.rupture.bounded();
         self.flint.bounded();
+        self.filings.bounded();
+        self.discharge.bounded();
+        self.rule.bounded();
+        self.gauge.bounded();
+        self.rangefinder.bounded();
+        self.crease.bounded();
+        self.pleat.bounded();
+        self.concertina.bounded();
+        self.thread.bounded();
+        self.weave.bounded();
+        self.jacquard.bounded();
         for edge_light in [&mut self.glow, &mut self.beam] {
             edge_light.appearance.bounded();
             edge_light.width = bounded(edge_light.width, 0.5, 2.0);
@@ -181,6 +225,17 @@ pub fn set_crossing_settings(settings: Option<CrossingSettings>) {
                 Ok("film") => CrossingStyle::Film,
                 Ok("rupture") => CrossingStyle::Rupture,
                 Ok("flint") => CrossingStyle::Flint,
+                Ok("filings") => CrossingStyle::Filings,
+                Ok("discharge") => CrossingStyle::Discharge,
+                Ok("rule") => CrossingStyle::Rule,
+                Ok("gauge") => CrossingStyle::Gauge,
+                Ok("rangefinder") => CrossingStyle::Rangefinder,
+                Ok("crease") => CrossingStyle::Crease,
+                Ok("pleat") => CrossingStyle::Pleat,
+                Ok("concertina") => CrossingStyle::Concertina,
+                Ok("thread") => CrossingStyle::Thread,
+                Ok("weave") => CrossingStyle::Weave,
+                Ok("jacquard") => CrossingStyle::Jacquard,
                 _ => CrossingStyle::Aperture,
             },
             ..Default::default()

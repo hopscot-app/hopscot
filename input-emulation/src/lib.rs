@@ -16,6 +16,11 @@ pub use crossing_settings::{
 
 #[cfg(any(windows, all(unix, not(target_os = "macos")), test))]
 mod crossing_effect;
+#[cfg(all(
+    feature = "crossing-preview",
+    any(windows, all(unix, not(target_os = "macos")))
+))]
+pub use crossing_effect::CrossingPreview;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
