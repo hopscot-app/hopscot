@@ -10,6 +10,7 @@ use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub light: bool,
+    pub light_mix: f32,
     pub accent: Color32,
     branded: bool,
 }
@@ -18,6 +19,7 @@ impl Palette {
     pub const fn dark() -> Self {
         Self {
             light: false,
+            light_mix: 0.0,
             accent: ACCENT,
             branded: false,
         }
@@ -26,113 +28,182 @@ impl Palette {
     pub const fn light() -> Self {
         Self {
             light: true,
+            light_mix: 1.0,
             accent: ACCENT,
             branded: false,
         }
     }
 
     pub const fn hopscot(light: bool) -> Self {
+        let light_mix = if light { 1.0 } else { 0.0 };
         Self {
             light,
+            light_mix,
             accent: if light {
-                HOPSCOT_ORANGE_LIGHT
+                HOPSCOT_ACCENT_LIGHT
             } else {
-                HOPSCOT_ORANGE_DARK
+                HOPSCOT_ACCENT_DARK
             },
             branded: true,
         }
     }
 
+    pub fn hopscot_mix(light_mix: f32) -> Self {
+        let light_mix = light_mix.clamp(0.0, 1.0);
+        let light = light_mix >= 0.5;
+        let accent = if light_mix <= 0.0 {
+            HOPSCOT_ACCENT_DARK
+        } else if light_mix >= 1.0 {
+            HOPSCOT_ACCENT_LIGHT
+        } else {
+            lerp_srgb(HOPSCOT_ACCENT_DARK, HOPSCOT_ACCENT_LIGHT, light_mix)
+        };
+        Self {
+            light,
+            light_mix,
+            accent,
+            branded: true,
+        }
+    }
+
+    fn mix(self, dark: Color32, light: Color32) -> Color32 {
+        if self.light_mix <= 0.0 {
+            dark
+        } else if self.light_mix >= 1.0 {
+            light
+        } else {
+            lerp_srgb(dark, light, self.light_mix)
+        }
+    }
+
     pub fn secondary_accent(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::from_rgb(29, 91, 167),
-            (true, false) => Color32::from_rgb(105, 169, 236),
-            _ => self.accent,
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(161, 161, 170),
+                Color32::from_rgb(82, 82, 91),
+            )
+        } else {
+            self.accent
         }
     }
 
     pub fn bg(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::from_rgb(249, 244, 236),
-            (true, false) => Color32::from_rgb(24, 20, 17),
-            (false, true) => BG_LIGHT,
-            (false, false) => BG,
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(14, 14, 16),
+                Color32::from_rgb(247, 247, 248),
+            )
+        } else {
+            self.mix(BG, BG_LIGHT)
         }
     }
 
     pub fn surface(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::WHITE,
-            (true, false) => Color32::from_rgb(36, 29, 23),
-            (false, true) => Color32::from_rgb(252, 251, 253),
-            (false, false) => SURFACE,
+        if self.branded {
+            self.mix(Color32::from_rgb(28, 28, 32), Color32::WHITE)
+        } else {
+            self.mix(SURFACE, Color32::from_rgb(252, 251, 253))
+        }
+    }
+
+    pub fn inset(self) -> Color32 {
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(19, 19, 22),
+                Color32::from_rgb(242, 242, 244),
+            )
+        } else {
+            self.glass(0.06)
         }
     }
 
     pub fn chrome(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::from_rgb(245, 231, 214),
-            (true, false) => Color32::from_rgb(45, 31, 23),
-            _ => self.bg(),
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(34, 34, 38),
+                Color32::from_rgb(234, 234, 239),
+            )
+        } else {
+            self.bg()
         }
     }
 
     pub fn sidebar(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::from_rgb(242, 232, 219),
-            (true, false) => Color32::from_rgb(32, 24, 19),
-            _ => self.glass(0.035),
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(21, 21, 24),
+                Color32::from_rgb(239, 239, 241),
+            )
+        } else {
+            self.glass(0.035)
         }
     }
 
     pub fn text(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::from_rgb(44, 30, 22),
-            (true, false) => Color32::from_rgb(250, 238, 225),
-            (false, true) => TEXT_LIGHT,
-            (false, false) => TEXT,
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(245, 245, 247),
+                Color32::from_rgb(17, 17, 19),
+            )
+        } else {
+            self.mix(TEXT, TEXT_LIGHT)
         }
     }
 
     pub fn text_dim(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::from_rgb(101, 78, 63),
-            (true, false) => Color32::from_rgb(216, 189, 167),
-            (false, true) => TEXT_DIM_LIGHT,
-            (false, false) => TEXT_DIM,
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(161, 161, 170),
+                Color32::from_rgb(82, 82, 91),
+            )
+        } else {
+            self.mix(TEXT_DIM, TEXT_DIM_LIGHT)
         }
     }
 
     pub fn text_faint(self) -> Color32 {
-        match (self.branded, self.light) {
-            (true, true) => Color32::from_rgb(119, 92, 73),
-            (true, false) => Color32::from_rgb(179, 151, 130),
-            (false, true) => TEXT_FAINT_LIGHT,
-            (false, false) => TEXT_FAINT,
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(113, 113, 122),
+                Color32::from_rgb(113, 113, 122),
+            )
+        } else {
+            self.mix(TEXT_FAINT, TEXT_FAINT_LIGHT)
         }
     }
 
     pub fn menu(self) -> Color32 {
-        match (self.branded, self.light) {
-            (_, true) => Color32::WHITE,
-            (true, false) => Color32::from_rgb(51, 37, 27),
-            (false, false) => MENU,
+        if self.branded {
+            self.mix(Color32::from_rgb(37, 37, 42), Color32::WHITE)
+        } else {
+            self.mix(MENU, Color32::WHITE)
         }
     }
 
     pub fn glass(self, a: f32) -> Color32 {
-        let a = (a.clamp(0.0, 1.0) * 255.0) as u8;
-        if self.light {
-            Color32::from_black_alpha(a)
-        } else {
-            Color32::from_white_alpha(a)
-        }
+        let a = (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        lerp_srgb(
+            Color32::from_white_alpha(a),
+            Color32::from_black_alpha(a),
+            self.light_mix,
+        )
     }
 }
 
+fn lerp_srgb(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let inv = 1.0 - t;
+    Color32::from_rgba_unmultiplied(
+        (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
+        (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
+        (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
+        (a.a() as f32 * inv + b.a() as f32 * t).round() as u8,
+    )
+}
+
 pub const ACCENT: Color32 = Color32::from_rgb(255, 48, 72);
-const HOPSCOT_ORANGE_DARK: Color32 = Color32::from_rgb(250, 158, 70);
-const HOPSCOT_ORANGE_LIGHT: Color32 = Color32::from_rgb(166, 69, 17);
+const HOPSCOT_ACCENT_DARK: Color32 = Color32::from_rgb(255, 255, 255);
+const HOPSCOT_ACCENT_LIGHT: Color32 = Color32::from_rgb(17, 17, 19);
 const BG: Color32 = Color32::from_rgb(12, 10, 14);
 const TEXT: Color32 = Color32::from_rgb(242, 240, 245);
 const TEXT_DIM: Color32 = Color32::from_rgb(178, 172, 186);
@@ -160,14 +231,94 @@ pub fn ease_in_out(t: f32) -> f32 {
     }
 }
 
-/// Uses the upstream 0.65 UI timing multiplier and its `animate_bool` primitive.
+#[derive(Clone, Copy)]
+struct AnimState {
+    target: f32,
+    from: f32,
+    current: f32,
+    started: std::time::Instant,
+}
+
+pub fn reduced_motion(ctx: &egui::Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp(egui::Id::unique("hopscot-reduced-motion"))
+            .unwrap_or(false)
+    })
+}
+
+pub fn set_reduced_motion(ctx: &egui::Context, enabled: bool) {
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique("hopscot-reduced-motion"), enabled));
+    ctx.request_repaint();
+}
+
+/// Wall-clock `Instant`-backed animation (immune to egui idle `dt` jumps).
+pub fn anim_linear(
+    ctx: &egui::Context,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    target: f32,
+    seconds: f32,
+) -> f32 {
+    let id = egui::Id::unique(id);
+    let now = std::time::Instant::now();
+    if reduced_motion(ctx) {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                id,
+                AnimState {
+                    target,
+                    from: target,
+                    current: target,
+                    started: now,
+                },
+            )
+        });
+        return target;
+    }
+    let duration = (seconds * 0.65).max(0.001);
+    let state = ctx.data_mut(|d| {
+        let entry = d.get_temp::<AnimState>(id);
+        match entry {
+            None => {
+                let s = AnimState {
+                    target,
+                    from: target,
+                    current: target,
+                    started: now,
+                };
+                d.insert_temp(id, s);
+                s
+            }
+            Some(mut s) => {
+                if (s.target - target).abs() > 0.0001 {
+                    let elapsed = now.saturating_duration_since(s.started).as_secs_f32();
+                    let progress = (elapsed / duration).clamp(0.0, 1.0);
+                    s.from += (s.target - s.from) * progress;
+                    s.target = target;
+                    s.started = now;
+                }
+                let t = (now.saturating_duration_since(s.started).as_secs_f32() / duration)
+                    .clamp(0.0, 1.0);
+                s.current = s.from + (s.target - s.from) * t;
+                d.insert_temp(id, s);
+                s
+            }
+        }
+    });
+    if (state.current - state.target).abs() > 0.0001 {
+        ctx.request_repaint();
+    }
+    state.current
+}
+
+/// Uses the upstream 0.65 UI timing multiplier with wall-clock `Instant` interpolation.
 pub fn anim_bool(
     ctx: &egui::Context,
     id: impl std::hash::Hash + std::fmt::Debug,
     on: bool,
     seconds: f32,
 ) -> f32 {
-    ease_out(ctx.animate_bool_with_time(egui::Id::unique(id), on, seconds * 0.65))
+    let raw = anim_linear(ctx, id, if on { 1.0 } else { 0.0 }, seconds);
+    ease_out(raw)
 }
 
 pub fn anim(
@@ -176,7 +327,7 @@ pub fn anim(
     target: f32,
     seconds: f32,
 ) -> f32 {
-    ctx.animate_value_with_time(egui::Id::unique(id), target, seconds * 0.65)
+    anim_linear(ctx, id, target, seconds)
 }
 
 pub fn regular(size: f32) -> FontId {
@@ -266,64 +417,64 @@ pub fn install_style(ctx: &egui::Context, palette: Palette) {
     } else {
         egui::Theme::Dark
     };
-    ctx.set_theme(theme);
-    let mut style = (*ctx.style_of(theme)).clone();
-    let mut visuals = if palette.light {
-        egui::Visuals::light()
-    } else {
-        egui::Visuals::dark()
-    };
-    visuals.panel_fill = palette.bg();
-    visuals.window_fill = palette.surface();
-    visuals.extreme_bg_color = palette.glass(0.08);
-    visuals.override_text_color = Some(palette.text());
-    visuals.selection.bg_fill =
-        palette
-            .accent
-            .gamma_multiply(if palette.light { 0.3 } else { 0.5 });
-    visuals.hyperlink_color = palette.secondary_accent();
-    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
-    visuals.window_corner_radius = egui::CornerRadius::same(18);
-    visuals.menu_corner_radius = egui::CornerRadius::same(16);
-    visuals.popup_shadow = egui::epaint::Shadow {
-        offset: [0, 8],
-        blur: 28,
-        spread: 0,
-        color: Color32::from_black_alpha(if palette.light { 41 } else { 128 }),
-    };
-    let radius = egui::CornerRadius::same(16);
-    for (widget, alpha) in [
-        (&mut visuals.widgets.inactive, 0.08),
-        (&mut visuals.widgets.hovered, 0.14),
-        (&mut visuals.widgets.active, 0.08),
-        (&mut visuals.widgets.open, 0.08),
-    ] {
-        widget.bg_fill = palette.glass(alpha);
-        widget.weak_bg_fill = widget.bg_fill;
-        widget.bg_stroke = egui::Stroke::NONE;
-        widget.corner_radius = radius;
-        widget.fg_stroke.color = palette.text();
+    if palette.light_mix <= 0.0 || palette.light_mix >= 1.0 {
+        ctx.set_theme(theme);
     }
-    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.glass(0.08));
-    visuals.text_edit_bg_color = Some(palette.glass(0.08));
-    style.visuals = visuals;
-    style.animation_time = 0.18 * 0.65;
-    style
-        .text_styles
-        .insert(egui::TextStyle::Body, regular(14.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Button, semibold(14.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Heading, bold(22.0));
-    style
-        .text_styles
-        .insert(egui::TextStyle::Small, regular(12.0));
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(14.0, 9.0);
-    style.spacing.interact_size = egui::vec2(38.0, 38.0);
-    ctx.set_style_of(theme, style);
+    ctx.all_styles_mut(|style| {
+        let mut visuals = egui::Visuals::dark();
+        visuals.dark_mode = !palette.light;
+        visuals.panel_fill = palette.bg();
+        visuals.window_fill = palette.surface();
+        visuals.extreme_bg_color = palette.glass(0.08);
+        visuals.override_text_color = Some(palette.text());
+        visuals.selection.bg_fill = palette.accent.gamma_multiply(0.5 - 0.2 * palette.light_mix);
+        visuals.hyperlink_color = palette.secondary_accent();
+        visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+        visuals.window_corner_radius = egui::CornerRadius::same(18);
+        visuals.menu_corner_radius = egui::CornerRadius::same(16);
+        let shadow_alpha = (128.0 - 87.0 * palette.light_mix).round() as u8;
+        visuals.popup_shadow = egui::epaint::Shadow {
+            offset: [0, 8],
+            blur: 28,
+            spread: 0,
+            color: Color32::from_black_alpha(shadow_alpha),
+        };
+        let radius = egui::CornerRadius::same(16);
+        for (widget, alpha) in [
+            (&mut visuals.widgets.inactive, 0.08),
+            (&mut visuals.widgets.hovered, 0.14),
+            (&mut visuals.widgets.active, 0.08),
+            (&mut visuals.widgets.open, 0.08),
+            (&mut visuals.widgets.noninteractive, 0.04),
+        ] {
+            widget.bg_fill = palette.glass(alpha);
+            widget.weak_bg_fill = widget.bg_fill;
+            widget.bg_stroke = egui::Stroke::NONE;
+            widget.corner_radius = radius;
+            widget.fg_stroke.color = palette.text();
+        }
+        visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.glass(0.08));
+        visuals.text_edit_bg_color = Some(palette.glass(0.08));
+        style.visuals = visuals;
+        style.animation_time = 0.18 * 0.65;
+        style
+            .text_styles
+            .insert(egui::TextStyle::Body, regular(14.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Button, semibold(14.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Heading, bold(22.0));
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, regular(12.0));
+        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+        style.spacing.button_padding = egui::vec2(14.0, 9.0);
+        style.spacing.interact_size = egui::vec2(38.0, 38.0);
+        style.interaction.tooltip_delay = 0.08;
+        style.interaction.selectable_labels = false;
+    });
 }
 
 pub mod glyph {
@@ -340,4 +491,7 @@ pub mod glyph {
     pub const PLUS: char = '\u{e23f}';
     pub const USER: char = '\u{e19f}';
     pub const TRASH: char = '\u{e18e}';
+    pub const SPARKLES: char = '\u{e412}';
+    pub const CHEVRON_RIGHT: char = '\u{e06f}';
+    pub const REPEAT: char = '\u{e146}';
 }

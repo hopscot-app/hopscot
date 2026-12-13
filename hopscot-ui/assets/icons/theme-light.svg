@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+  <title>Light theme</title>
+  <circle cx="12" cy="12" r="4.2"/>
+    <path d="M12 2.75v2.5M12 18.75v2.5M2.75 12h2.5M18.75 12h2.5M5.46 5.46l1.77 1.77m9.54 9.54 1.77 1.77M18.54 5.46l-1.77 1.77m-9.54 9.54-1.77 1.77"/>
+</svg>
