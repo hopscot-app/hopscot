@@ -60,6 +60,7 @@ pub enum ServiceError {
 }
 
 pub struct Service {
+    clipboard: crate::clipboard::Clipboard,
     /// configuration
     config: Config,
     /// input capture
@@ -125,9 +126,18 @@ impl Service {
         let frontend_listener = AsyncFrontendListener::new().await?;
 
         let authorized_keys = Arc::new(RwLock::new(config.authorized_fingerprints()));
-        // listener + connection
-        let listener =
-            LanMouseListener::new(config.port(), cert.clone(), authorized_keys.clone()).await?;
+        let clipboard = crate::clipboard::Clipboard::new(
+            public_key_fingerprint.clone(),
+            authorized_keys.clone(),
+            client_manager.clone(),
+        );
+        let listener = LanMouseListener::new(
+            config.port(),
+            cert.clone(),
+            authorized_keys.clone(),
+            clipboard.clone(),
+        )
+        .await?;
         let (rejected_tx, rejected_peers) = channel();
         let conn = LanMouseConnection::new(
             cert.clone(),
@@ -154,6 +164,7 @@ impl Service {
         let port = config.port();
         let (pairing_tx, pairing_rx) = channel();
         let service = Self {
+            clipboard,
             config,
             capture,
             emulation,
@@ -178,6 +189,7 @@ impl Service {
             next_trigger_handle: 0,
             rejected_peers,
         };
+        service.reload_clipboard_settings();
         Ok(service)
     }
 
@@ -194,8 +206,12 @@ impl Service {
             self.activate_client(handle);
         }
 
+        let clipboard = self.clipboard.clone();
+        let clipboard_worker = clipboard.run(self.certificate.clone());
+        tokio::pin!(clipboard_worker);
         loop {
             tokio::select! {
+                _ = &mut clipboard_worker => unreachable!("clipboard driver exited"),
                 request = self.frontend_listener.next() => self.handle_frontend_request(request).await,
                 _ = self.frontend_event_pending.notified() => self.handle_frontend_pending().await,
                 event = self.emulation.event() => self.handle_emulation_event(event),
@@ -208,7 +224,10 @@ impl Service {
                 }
                 change = self.config.changed() => match change {
                     Ok(true) => self.handle_config_change(),
-                    Ok(false) => self.reload_crossing_settings(),
+                    Ok(false) => {
+                        self.reload_crossing_settings();
+                        self.reload_clipboard_settings();
+                    },
                     Err(error) => log::warn!("could not reload config: {error}"),
                 },
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
@@ -238,6 +257,18 @@ impl Service {
             Err(e) => return log::error!("error receiving request: {e}"),
         };
         match request {
+            FrontendRequest::GetClipboardStatus | FrontendRequest::SetClipboardPeer(_) => {
+                let result = match request {
+                    FrontendRequest::SetClipboardPeer(peer) => self.set_clipboard_peer(peer),
+                    _ => Ok(self.clipboard.status()),
+                };
+                if let Some(client) = client {
+                    let _ = self
+                        .frontend_listener
+                        .reply(client, FrontendEvent::ClipboardStatus(result))
+                        .await;
+                }
+            }
             FrontendRequest::GetCapabilities => {
                 if let Some(client) = client {
                     self.frontend_listener
@@ -247,6 +278,7 @@ impl Service {
                                 alignment_offsets: true,
                                 pairing_codes: true,
                                 manual_peers: true,
+                                clipboard_sync: cfg!(any(target_os = "linux", windows)),
                             }),
                         )
                         .await;
@@ -427,7 +459,7 @@ impl Service {
         let mut keys = self.authorized_keys.read().expect("lock").clone();
         let mut policy = self.config.crossing_sync();
         policy.record_pairing(&peer.fingerprint, hosting);
-        keys.entry(peer.fingerprint)
+        keys.entry(peer.fingerprint.clone())
             .or_insert_with(|| peer.address.ip().to_string());
         let mut clients = self.client_configs();
         let new_client = (!clients.iter().any(|c| {
@@ -450,10 +482,11 @@ impl Service {
         });
         clients.extend(new_client.iter().cloned());
         self.config
-            .save_pairing(clients, keys.clone(), policy)
+            .save_pairing(clients, keys.clone(), policy, Some(&peer.fingerprint))
             .map_err(|error| format!("could not save the paired peer: {error}"))?;
         *self.authorized_keys.write().expect("lock") = keys.clone();
         self.reload_crossing_settings();
+        self.reload_clipboard_settings();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
         if let Some(client) = new_client {
             let handle = self.client_manager.add_with_config(client);
@@ -507,7 +540,7 @@ impl Service {
         clients.push(client.clone());
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.config
-            .save_pairing(clients, keys, self.config.crossing_sync())
+            .save_pairing(clients, keys, self.config.crossing_sync(), None)
             .map_err(|error| format!("Could not save the device: {error}"))?;
         let handle = self.client_manager.add_with_config(client);
         let (config, state) = self.client_manager.get_state(handle).expect("new client");
@@ -567,6 +600,7 @@ impl Service {
             .unwrap()
             .clone_from(&authorized_keys);
         self.reload_crossing_settings();
+        self.reload_clipboard_settings();
         self.sync_frontend();
     }
 
@@ -576,6 +610,65 @@ impl Service {
             self.config.crossing_sync(),
             self.authorized_keys.clone(),
         );
+    }
+
+    fn reload_clipboard_settings(&self) {
+        let peer = self
+            .config
+            .clipboard_peer()
+            .filter(|peer| self.config.crossing_sync().has_pairing(&peer.fingerprint));
+        self.clipboard.configure(peer);
+    }
+
+    fn set_clipboard_peer(
+        &mut self,
+        peer: Option<(String, SocketAddr)>,
+    ) -> Result<lan_mouse_ipc::ClipboardStatus, String> {
+        let peer = if let Some((fingerprint, address)) = peer {
+            let fingerprint = fingerprint.to_ascii_lowercase();
+            if !self.config.crossing_sync().has_pairing(&fingerprint)
+                || !self
+                    .authorized_keys
+                    .read()
+                    .expect("lock")
+                    .contains_key(&fingerprint)
+            {
+                return Err(
+                    "clipboard requires the certificate fingerprint of a code-paired device".into(),
+                );
+            }
+            if !self
+                .client_manager
+                .clients()
+                .into_iter()
+                .any(|(config, state)| {
+                    config.port == address.port()
+                        && (state.ips.contains(&address.ip())
+                            || config.fix_ips.contains(&address.ip())
+                            || config
+                                .hostname
+                                .as_deref()
+                                .and_then(|host| host.parse().ok())
+                                == Some(address.ip()))
+                })
+            {
+                return Err(
+                    "clipboard requires the configured address and port of the selected device"
+                        .into(),
+                );
+            }
+            Some(crate::clipboard::Peer {
+                fingerprint,
+                address,
+            })
+        } else {
+            None
+        };
+        self.config
+            .save_clipboard_peer(peer)
+            .map_err(|error| format!("could not save clipboard preference: {error}"))?;
+        self.reload_clipboard_settings();
+        Ok(self.clipboard.status())
     }
 
     async fn handle_frontend_pending(&mut self) {
@@ -880,6 +973,14 @@ impl Service {
 
     fn remove_authorized_key(&mut self, fp: String) {
         self.authorized_keys.write().expect("lock").remove(&fp);
+        if self
+            .config
+            .clipboard_peer()
+            .is_some_and(|peer| peer.fingerprint == fp)
+        {
+            self.config.set_clipboard_peer(None);
+            self.reload_clipboard_settings();
+        }
         crate::design_sync::refresh();
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));

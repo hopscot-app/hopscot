@@ -25,6 +25,8 @@ pub enum CliError {
     ResponseTimeout,
     #[error("pairing failed: {0}")]
     Pairing(String),
+    #[error("clipboard: {0}")]
+    Clipboard(String),
 }
 
 #[derive(Parser, Clone, Debug, PartialEq, Eq)]
@@ -50,6 +52,11 @@ struct Client {
 
 #[derive(Clone, Subcommand, Debug, PartialEq, Eq)]
 enum CliSubcommand {
+    /// manage plain-text clipboard sync with a paired device
+    Clipboard {
+        #[command(subcommand)]
+        command: ClipboardCommand,
+    },
     /// show this device's public certificate fingerprint for pairing
     Fingerprint,
     /// display a one-minute code for a nearby device to join
@@ -97,6 +104,19 @@ enum CliSubcommand {
     RemoveAuthorizedKey { sha256_fingerprint: String },
     /// save configuration to file
     SaveConfig,
+}
+
+#[derive(Clone, Subcommand, Debug, PartialEq, Eq)]
+enum ClipboardCommand {
+    /// opt in for a code-paired device (address includes its Hopscot input port)
+    Enable {
+        fingerprint: String,
+        address: SocketAddr,
+    },
+    /// turn clipboard sync off on this device
+    Disable,
+    /// show clipboard sync status
+    Status,
 }
 
 pub async fn run(args: CliArgs) -> Result<(), CliError> {
@@ -196,6 +216,29 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
     let mut needs_sync_ack = false;
 
     match cmd {
+        CliSubcommand::Clipboard { command } => {
+            let request = match command {
+                ClipboardCommand::Enable {
+                    fingerprint,
+                    address,
+                } => FrontendRequest::SetClipboardPeer(Some((fingerprint, address))),
+                ClipboardCommand::Disable => FrontendRequest::SetClipboardPeer(None),
+                ClipboardCommand::Status => FrontendRequest::GetClipboardStatus,
+            };
+            tx.request(request).await?;
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while let Some(event) = rx.next().await {
+                    if let FrontendEvent::ClipboardStatus(result) = event? {
+                        let state = result.map_err(CliError::Clipboard)?;
+                        println!("{state:?}");
+                        return Ok(());
+                    }
+                }
+                Err(CliError::ResponseTimeout)
+            })
+            .await
+            .map_err(|_| CliError::ResponseTimeout)??;
+        }
         CliSubcommand::AcceptPair { port } => {
             let id = pairing_request_id();
             tx.request(FrontendRequest::HostPairing { id, port })

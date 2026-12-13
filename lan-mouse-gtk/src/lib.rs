@@ -301,7 +301,7 @@ fn build_ui(app: &Application) {
                         window.update_client_config(handle, config);
                         window.update_client_state(handle, state);
                     }
-                    FrontendEvent::NoSuchClient(_) => {}
+                    FrontendEvent::ClipboardStatus(_) | FrontendEvent::Capabilities(_) | FrontendEvent::ManualPeerAdded(_) | FrontendEvent::NoSuchClient(_) => {}
                     FrontendEvent::Error(e) => window.show_toast(e.as_str()),
                     FrontendEvent::Enumerate(clients) => window.update_client_list(clients),
                     FrontendEvent::PortChanged(port, msg) => window.update_port(port, msg),

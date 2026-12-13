@@ -208,8 +208,19 @@ pub struct ClientState {
     pub enter_at: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClipboardStatus {
+    Off,
+    Waiting,
+    Active,
+    Paused,
+    PeerOffline,
+    Unsupported,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FrontendEvent {
+    ClipboardStatus(Result<ClipboardStatus, String>),
     /// Reply to a capability query from this frontend connection.
     Capabilities(FrontendCapabilities),
     ManualPeerAdded(Result<(ClientHandle, ClientConfig, ClientState), String>),
@@ -277,10 +288,13 @@ pub struct FrontendCapabilities {
     pub alignment_offsets: bool,
     pub pairing_codes: bool,
     pub manual_peers: bool,
+    pub clipboard_sync: bool,
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum FrontendRequest {
+    GetClipboardStatus,
+    SetClipboardPeer(Option<(String, SocketAddr)>),
     GetCapabilities,
     AddManualPeer {
         host: String,
