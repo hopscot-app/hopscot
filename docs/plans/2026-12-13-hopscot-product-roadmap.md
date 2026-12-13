@@ -40,10 +40,12 @@ Keep one active cursor handoff, with the existing emergency release chord.
   approval logic. Live sync and customized visuals remain to be checked.
 - [x] Port Beam's reference comet timing and edge profile, with adjustable
   width, falloff, color, brightness and duration. It plays on departure.
-- [ ] Test Beam on both desktop overlays before the next port.
+- [ ] Test Beam on both desktop overlays.
+- [x] Port Two Portals with linked blue and orange rims and separate saved controls.
+- [ ] Test Two Portals on both desktop overlays with the regular and reduced motion timelines.
 - [ ] Add a pressure event model that observes input without delaying handoff.
   Test reset on abort, retreat and disconnect.
-- [ ] Inventory and port the remaining 31 crossing styles from pinned Beamer
+- [ ] Inventory and port the remaining 30 crossing styles from pinned Beamer
   revision `17edf467`; track Ring and the two shortcut-only designs separately.
   After each port, compare representative frames and timing to upstream, test
   the relevant monitor edges, and check reduced motion, focus and click-through.
@@ -129,7 +131,7 @@ measurement before attributing any observed gap to a renderer or toolkit.
 
 Track each crossing style independently at the pinned Beamer revision:
 
-- [ ] Two Portals, Knock-out Burst, Bubble, Pipe Pop
+- [ ] Knock-out Burst, Bubble, Pipe Pop
 - [ ] Skin, Film, Rupture
 - [ ] Flint, Filings, Discharge
 - [ ] Rule, Gauge, Rangefinder

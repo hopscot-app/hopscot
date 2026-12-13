@@ -150,3 +150,29 @@ The DTLS link uses the single-byte design request `0xd0` and response `0xd1`
 followed by the Shared preset as UTF-8 TOML. Frames are capped at 1024 bytes.
 The peer must match the recorded role and the locally approved fingerprint.
 Older Hopscot peers skip the new design request.
+
+### Two Portals
+
+Select `style = "two_portals"` in the active Shared or Individual profile.
+Two Portals keeps Beamer’s 520 ms blue departure and 640 ms orange arrival,
+including the arrival overshoot, rim arcs, and reduced motion fade. Customize
+size (0.5–1.5), rim thickness (0.5–2), the separate RGB colors, brightness
+and duration:
+
+```toml
+[crossing_effects.shared.two_portals]
+size = 1.0
+rim = 1.0
+arrival_color = [217, 104, 22]
+
+[crossing_effects.shared.two_portals.appearance]
+color = [24, 123, 205]
+brightness = 1.0
+duration = 1.0
+```
+
+The Rust overlay uses an antialiased ellipse renderer in place of the upstream
+canvas Bézier rasterizer. It uses the dark cavity, with no live remote image.
+Departure starts at acknowledged handoff, so pressure and corner-specific
+departure triggers remain pending. Update both peers before syncing this
+style or its custom settings.

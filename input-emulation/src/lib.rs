@@ -11,7 +11,7 @@ pub use self::error::{EmulationCreationError, EmulationError, InputEmulationErro
 mod crossing_settings;
 pub use crossing_settings::{
     ApertureSettings, CrossingAppearance, CrossingMode, CrossingPreset, CrossingSettings,
-    CrossingStyle, EdgeLightSettings, set_crossing_settings,
+    CrossingStyle, EdgeLightSettings, TwoPortalsSettings, set_crossing_settings,
 };
 
 #[cfg(any(windows, all(unix, not(target_os = "macos")), test))]

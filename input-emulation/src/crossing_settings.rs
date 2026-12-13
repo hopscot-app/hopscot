@@ -18,6 +18,7 @@ pub enum CrossingStyle {
     Aperture,
     Glow,
     Beam,
+    TwoPortals,
     Off,
 }
 
@@ -81,6 +82,38 @@ impl Default for EdgeLightSettings {
     }
 }
 
+pub(crate) const PORTAL_BLUE: [u8; 3] = [24, 123, 205];
+pub(crate) const PORTAL_ORANGE: [u8; 3] = [217, 104, 22];
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TwoPortalsSettings {
+    pub appearance: CrossingAppearance,
+    pub arrival_color: [u8; 3],
+    pub size: f32,
+    pub rim: f32,
+}
+
+impl Default for TwoPortalsSettings {
+    fn default() -> Self {
+        Self {
+            appearance: CrossingAppearance {
+                color: PORTAL_BLUE,
+                ..Default::default()
+            },
+            arrival_color: PORTAL_ORANGE,
+            size: 1.0,
+            rim: 1.0,
+        }
+    }
+}
+
+impl TwoPortalsSettings {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CrossingPreset {
@@ -89,6 +122,8 @@ pub struct CrossingPreset {
     pub glow: EdgeLightSettings,
     #[serde(skip_serializing_if = "EdgeLightSettings::is_default")]
     pub beam: EdgeLightSettings,
+    #[serde(skip_serializing_if = "TwoPortalsSettings::is_default")]
+    pub two_portals: TwoPortalsSettings,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -118,6 +153,9 @@ impl CrossingAppearance {
 
 impl CrossingPreset {
     pub fn bounded(mut self) -> Self {
+        self.two_portals.appearance.bounded();
+        self.two_portals.size = bounded(self.two_portals.size, 0.5, 1.5);
+        self.two_portals.rim = bounded(self.two_portals.rim, 0.5, 2.0);
         self.aperture.appearance.bounded();
         self.aperture.size = bounded(self.aperture.size, 0.5, 1.5);
         self.aperture.outline = bounded(self.aperture.outline, 0.5, 2.0);
@@ -140,6 +178,7 @@ pub fn set_crossing_settings(settings: Option<CrossingSettings>) {
             style: match std::env::var("HOPSCOT_CROSSING_EFFECT").as_deref() {
                 Ok("glow") => CrossingStyle::Glow,
                 Ok("beam") => CrossingStyle::Beam,
+                Ok("two_portals") => CrossingStyle::TwoPortals,
                 _ => CrossingStyle::Aperture,
             },
             ..Default::default()
