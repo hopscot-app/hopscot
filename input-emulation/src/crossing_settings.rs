@@ -22,6 +22,7 @@ pub enum CrossingStyle {
     Skin,
     Film,
     Rupture,
+    Flint,
     Off,
 }
 
@@ -111,6 +112,8 @@ pub struct CrossingPreset {
     pub film: ApertureSettings,
     #[serde(skip_serializing_if = "ApertureSettings::is_default")]
     pub rupture: ApertureSettings,
+    #[serde(skip_serializing_if = "ApertureSettings::is_default")]
+    pub flint: ApertureSettings,
     #[serde(
         rename = "two_portals",
         skip_serializing,
@@ -154,6 +157,7 @@ impl CrossingPreset {
         self.skin.bounded();
         self.film.bounded();
         self.rupture.bounded();
+        self.flint.bounded();
         for edge_light in [&mut self.glow, &mut self.beam] {
             edge_light.appearance.bounded();
             edge_light.width = bounded(edge_light.width, 0.5, 2.0);
@@ -176,6 +180,7 @@ pub fn set_crossing_settings(settings: Option<CrossingSettings>) {
                 Ok("skin") => CrossingStyle::Skin,
                 Ok("film") => CrossingStyle::Film,
                 Ok("rupture") => CrossingStyle::Rupture,
+                Ok("flint") => CrossingStyle::Flint,
                 _ => CrossingStyle::Aperture,
             },
             ..Default::default()

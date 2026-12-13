@@ -9,6 +9,8 @@ use crate::crossing_settings::{
 };
 use input_event::screen_edge::{Monitor, landing_point};
 
+#[path = "crossing_flint.rs"]
+mod flint;
 #[path = "crossing_membrane.rs"]
 mod membrane;
 
@@ -222,6 +224,7 @@ impl CrossingEffect {
             CrossingStyle::Skin => preset.skin.size,
             CrossingStyle::Film => preset.film.size,
             CrossingStyle::Rupture => preset.rupture.size,
+            CrossingStyle::Flint => preset.flint.size,
             CrossingStyle::Aperture => preset.aperture.size,
         };
         aperture.scale *= size;
@@ -230,6 +233,7 @@ impl CrossingEffect {
 
     pub fn duration(&self) -> f32 {
         match self.preset.style {
+            CrossingStyle::Flint => self.flint().duration(),
             CrossingStyle::Glow => GLOW_DURATION * self.preset.glow.appearance.duration,
             CrossingStyle::Beam => BEAM_DURATION * self.preset.beam.appearance.duration,
             CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture => {
@@ -241,6 +245,7 @@ impl CrossingEffect {
 
     pub fn bounds(&self) -> (i32, i32, i32, i32) {
         let reach = match self.preset.style {
+            CrossingStyle::Flint => return self.flint().bounds(),
             CrossingStyle::Glow => 1.0,
             CrossingStyle::Beam => 0.45,
             CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture => {
@@ -267,7 +272,15 @@ impl CrossingEffect {
         membrane::Membrane::new(self.aperture, settings, self.preset.style)
     }
 
+    fn flint(&self) -> flint::Flint {
+        flint::Flint::new(self.aperture, self.preset.flint)
+    }
+
     pub fn paint(&self, pixels: &mut [u32], elapsed: f32) {
+        if self.preset.style == CrossingStyle::Flint {
+            self.flint().paint(pixels, elapsed);
+            return;
+        }
         if matches!(
             self.preset.style,
             CrossingStyle::Skin | CrossingStyle::Film | CrossingStyle::Rupture

@@ -86,3 +86,18 @@ this sample, so treat the high percentiles as preliminary.
 
 The timing covers rasterization only. It does not measure upload, compositor
 work or live handoff latency.
+
+## Flint follow-up
+
+Same Linux laptop, optimized raster-only benchmark, default Flint preset,
+left edge midpoint, eight measured passes at each size. Values in milliseconds.
+
+| Monitor | Departure median / p95 | Arrival median / p95 | Peak pixel buffer |
+|---|---:|---:|---:|
+| 1920 × 1080 | 0.015 / 0.170 | 0.054 / 0.177 | 122 KiB |
+| 3840 × 2160 | 0.047 / 0.414 | 0.158 / 0.566 | 485 KiB |
+
+Flint paints eight departing sparks for the first 140 ms, or up to twelve
+arriving sparks. Its renderer allocates no heap memory per frame. Overlay
+creation, pixel upload, compositor work and live input latency are outside
+this measurement. No per-frame work runs for Flint while idle.

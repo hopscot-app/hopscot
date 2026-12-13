@@ -521,7 +521,7 @@ fn radial(
     }
 }
 
-fn composite(dst: u32, source: u32, additive: bool) -> u32 {
+pub(super) fn composite(dst: u32, source: u32, additive: bool) -> u32 {
     let remain = 255 - (source >> 24);
     let channel = |shift: u32| {
         let src = (source >> shift) & 255;
