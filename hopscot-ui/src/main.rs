@@ -121,6 +121,9 @@ struct HopscotApp {
     light_theme: bool,
     crossing_design: design::Design,
     clipboard: clipboard_fixture::ClipboardFixture,
+    clipboard_status: Option<clipboard_fixture::ClipboardState>,
+    clipboard_error: Option<String>,
+    clipboard_polled_at: Option<Instant>,
     last_theme_t: f32,
     sidebar_collapsed: bool,
     multi_monitor_preview: bool,
@@ -184,6 +187,9 @@ impl HopscotApp {
             light_theme: false,
             crossing_design: design::Design::default(),
             clipboard: clipboard_fixture::ClipboardFixture::default(),
+            clipboard_status: None,
+            clipboard_error: None,
+            clipboard_polled_at: None,
             last_theme_t: 0.0,
             sidebar_collapsed: false,
             multi_monitor_preview: false,
@@ -211,6 +217,9 @@ impl HopscotApp {
             BackendMessage::Disconnected => {
                 self.connected = false;
                 self.capabilities = FrontendCapabilities::default();
+                self.clipboard_status = None;
+                self.clipboard_error = None;
+                self.clipboard_polled_at = None;
                 self.paused_outgoing.clear();
                 self.outgoing_pause_started = None;
                 self.crossing = None;
@@ -229,6 +238,9 @@ impl HopscotApp {
             BackendMessage::Offline(error) => {
                 self.connected = false;
                 self.capabilities = FrontendCapabilities::default();
+                self.clipboard_status = None;
+                self.clipboard_error = None;
+                self.clipboard_polled_at = None;
                 self.paused_outgoing.clear();
                 self.outgoing_pause_started = None;
                 self.crossing = None;
@@ -248,8 +260,23 @@ impl HopscotApp {
 
     fn handle_event(&mut self, event: FrontendEvent, ctx: &egui::Context) {
         match event {
-            FrontendEvent::ClipboardStatus(_) | FrontendEvent::FileTransfer(_) => {}
-            FrontendEvent::Capabilities(capabilities) => self.capabilities = capabilities,
+            FrontendEvent::FileTransfer(_) => {}
+            FrontendEvent::Capabilities(capabilities) => {
+                self.capabilities = capabilities;
+                if capabilities.clipboard_sync {
+                    self.request(FrontendRequest::GetClipboardStatus);
+                    self.clipboard_polled_at = Some(Instant::now());
+                }
+            }
+            FrontendEvent::ClipboardStatus(result) => match result {
+                Ok(status) => {
+                    self.clipboard_status = Some(status.into());
+                    self.clipboard_error = None;
+                }
+                Err(error) => {
+                    self.clipboard_error = Some(error);
+                }
+            }
             FrontendEvent::ManualPeerAdded(result) => {
                 self.adding_manual_peer = false;
                 match result {
@@ -1062,6 +1089,24 @@ impl HopscotApp {
         };
         let active = device.state.active;
         let alive = device.state.alive;
+        let peer_addr = device
+            .state
+            .active_addr
+            .or_else(|| {
+                device
+                    .config
+                    .fix_ips
+                    .first()
+                    .map(|ip| SocketAddr::new(*ip, device.config.port))
+            })
+            .or_else(|| {
+                device
+                    .state
+                    .ips
+                    .iter()
+                    .next()
+                    .map(|ip| SocketAddr::new(*ip, device.config.port))
+            });
         let saved = device.config.clone();
         arrive::card(ui, p, "device-details", 0, |ui| {
             let name = saved.hostname.as_deref().unwrap_or("Device settings");
@@ -1138,7 +1183,37 @@ impl HopscotApp {
                     .desired_width(f32::INFINITY),
             );
             ui.add_space(14.0);
-            self.clipboard.show(ui, handle, alive, active, p);
+            if self.capabilities.clipboard_sync {
+                if self
+                    .clipboard_polled_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
+                {
+                    self.request(FrontendRequest::GetClipboardStatus);
+                    self.clipboard_polled_at = Some(Instant::now());
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(1500));
+                let action = self.clipboard.show_live(
+                    ui,
+                    handle,
+                    peer_addr,
+                    &self.authorized,
+                    self.clipboard_status,
+                    self.clipboard_error.as_deref(),
+                    self.connected,
+                    p,
+                );
+                match action {
+                    Some(clipboard_fixture::ClipboardAction::Enable(fp, addr)) => {
+                        self.request(FrontendRequest::SetClipboardPeer(Some((fp, addr))));
+                    }
+                    Some(clipboard_fixture::ClipboardAction::Disable) => {
+                        self.request(FrontendRequest::SetClipboardPeer(None));
+                    }
+                    None => {}
+                }
+            } else {
+                self.clipboard.show(ui, handle, alive, active, p);
+            }
             ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if widgets::pill(ui, "Save device", Some(theme::glyph::CHECK), true, p).clicked() {
