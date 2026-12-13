@@ -32,3 +32,15 @@ fingerprint** after checking the other computer’s fingerprint.
 
 The reusable theme, fonts, logo rendering, and widgets are adapted from ytm-rs.
 See [UPSTREAM.md](UPSTREAM.md) and the retained license files for attribution.
+
+## Appearance and crossing settings
+
+Settings includes light and dark appearances and a session control for reducing
+interface motion. The crossing preset editor prepares separate Shared and
+Individual drafts and copies TOML for the daemon configuration. Merge only its
+`crossing_effects` tables into the current config to apply the draft. The editor
+does not read or save the daemon's config directly. Pairing and device changes
+use the normal local IPC connection.
+
+Closing the GUI releases its window and renderer. The daemon continues running
+if it was started independently. The native tray companion is planned separately.

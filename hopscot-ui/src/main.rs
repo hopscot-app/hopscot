@@ -1,5 +1,11 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod arrangement;
 mod arrive;
+mod clipboard_fixture;
+mod design;
+mod titlebar;
+mod tray_preview;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -29,6 +35,12 @@ enum Page {
     Pair,
     Settings,
     Diagnostics,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairTab {
+    Share,
+    Connect,
 }
 
 struct Device {
@@ -71,7 +83,7 @@ struct HopscotApp {
     connection_error: Option<String>,
     page: Page,
     shown_page: Page,
-    page_changed_at: Option<f64>,
+    page_changed_at: Option<Instant>,
     devices: BTreeMap<ClientHandle, Device>,
     paused_outgoing: BTreeSet<ClientHandle>,
     outgoing_pause_started: Option<Instant>,
@@ -84,6 +96,7 @@ struct HopscotApp {
     crossing: Option<arrangement::Crossing>,
     arrangement_sent_at: Option<std::time::Instant>,
     message: Option<String>,
+    toast_shown: Option<(String, Instant)>,
     capture_enabled: bool,
     emulation_enabled: bool,
     listen_port: u16,
@@ -93,15 +106,25 @@ struct HopscotApp {
     pair_code: Option<PairCode>,
     pairing_id: Option<u64>,
     pairing_reply_by: Option<Instant>,
+    pending_host_regenerate: Option<u64>,
     manual_host: String,
     manual_port: String,
     adding_manual_peer: bool,
     join_address: String,
     join_code: String,
+    join_digits: [String; 6],
+    pair_tab: PairTab,
+    selected_host_ip: usize,
     pending_authorization: Option<Authorization>,
     device_confirmation: Option<DeviceConfirmation>,
     authorization_name: String,
     light_theme: bool,
+    crossing_design: design::Design,
+    clipboard: clipboard_fixture::ClipboardFixture,
+    last_theme_t: f32,
+    sidebar_collapsed: bool,
+    multi_monitor_preview: bool,
+    peer_resolutions: BTreeMap<ClientHandle, arrangement::Resolution>,
 }
 
 impl HopscotApp {
@@ -136,6 +159,7 @@ impl HopscotApp {
             crossing: None,
             arrangement_sent_at: None,
             message: None,
+            toast_shown: None,
             capture_enabled: false,
             emulation_enabled: false,
             listen_port: lan_mouse_ipc::DEFAULT_PORT,
@@ -145,15 +169,25 @@ impl HopscotApp {
             pair_code: None,
             pairing_id: None,
             pairing_reply_by: None,
+            pending_host_regenerate: None,
             manual_host: String::new(),
             manual_port: lan_mouse_ipc::DEFAULT_PORT.to_string(),
             adding_manual_peer: false,
             join_address: String::new(),
             join_code: String::new(),
+            join_digits: Default::default(),
+            pair_tab: PairTab::Share,
+            selected_host_ip: 0,
             pending_authorization: None,
             device_confirmation: None,
             authorization_name: "Computer".into(),
             light_theme: false,
+            crossing_design: design::Design::default(),
+            clipboard: clipboard_fixture::ClipboardFixture::default(),
+            last_theme_t: 0.0,
+            sidebar_collapsed: false,
+            multi_monitor_preview: false,
+            peer_resolutions: BTreeMap::new(),
         }
     }
 
@@ -185,6 +219,7 @@ impl HopscotApp {
                 self.pending_authorization = None;
                 self.arrangement_sent_at = None;
                 self.pairing_id = None;
+                self.pending_host_regenerate = None;
                 self.pairing_reply_by = None;
                 self.pair_code = None;
                 self.connection_error.get_or_insert_with(|| {
@@ -202,6 +237,7 @@ impl HopscotApp {
                 self.pending_authorization = None;
                 self.arrangement_sent_at = None;
                 self.pairing_id = None;
+                self.pending_host_regenerate = None;
                 self.pairing_reply_by = None;
                 self.pair_code = None;
                 self.connection_error = Some(format!("Local Hopscot service: {error}"));
@@ -307,9 +343,14 @@ impl HopscotApp {
                     self.pairing_id = None;
                     self.pairing_reply_by = None;
                     self.pair_code = None;
-                    match result {
-                        Ok(address) => self.message = Some(format!("Paired with {address}")),
-                        Err(error) => self.message = Some(error),
+                    let regenerate = self.pending_host_regenerate.take() == Some(id);
+                    if regenerate && result.is_err() {
+                        self.generate_pairing_code();
+                    } else {
+                        match result {
+                            Ok(address) => self.message = Some(format!("Paired with {address}")),
+                            Err(error) => self.message = Some(error),
+                        }
                     }
                 }
             }
@@ -374,52 +415,78 @@ impl HopscotApp {
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
+        let raw_t = theme::anim_linear(
+            ui.ctx(),
+            "sidebar-collapse",
+            if self.sidebar_collapsed { 1.0 } else { 0.0 },
+            0.40,
+        );
+        let t = theme::ease_in_out(raw_t);
+        let label_alpha = ((1.0 - t) * 1.5 - 0.5).clamp(0.0, 1.0);
+        let collapsed = self.sidebar_collapsed;
+
         egui::Panel::left("product_sidebar")
-            .exact_size(240.0)
+            .exact_size(egui::lerp(244.0..=84.0, t))
+            .resizable(false)
             .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(p.sidebar())
                     .corner_radius(20)
                     .outer_margin(Margin::same(12))
-                    .inner_margin(Margin::symmetric(14, 18)),
+                    .inner_margin(Margin::symmetric(10, 16)),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    brand::mark(ui, &self.logo);
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new("HOPSCOT")
-                                .font(theme::bold(14.0))
-                                .color(p.text()),
-                        );
-                        ui.label(
-                            RichText::new("Input sharing")
-                                .font(theme::regular(11.5))
-                                .color(p.text_faint()),
-                        );
-                    });
-                });
-                ui.add_space(32.0);
-                widgets::small_label(ui, "WORKSPACE", p);
-                ui.add_space(8.0);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(ui.available_width(), 36.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        if widgets::sidebar_button(ui, collapsed, p).clicked() {
+                            self.sidebar_collapsed = !self.sidebar_collapsed;
+                            ui.ctx().request_repaint();
+                        }
+                        if label_alpha > 0.01 {
+                            ui.add_space(10.0);
+                            ui.multiply_opacity(label_alpha);
+                            brand::mark(ui, &self.logo);
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new("H O P S C O T")
+                                    .font(theme::bold(17.5))
+                                    .color(p.text()),
+                            );
+                        }
+                    },
+                );
+                ui.add_space(22.0);
+                if widgets::sidebar_cta(
+                    ui,
+                    "Pair device",
+                    theme::glyph::LINK,
+                    self.page == Page::Pair,
+                    t,
+                    p,
+                )
+                .clicked()
+                {
+                    self.page = Page::Pair;
+                }
+                ui.add_space(10.0);
                 for (page, title, icon) in [
                     (Page::Workspace, "Workspace", theme::glyph::MONITOR),
-                    (Page::Devices, "Devices", theme::glyph::PLUS),
+                    (Page::Devices, "Devices", theme::glyph::USERS),
                     (Page::Settings, "Settings", theme::glyph::SETTINGS),
-                    (Page::Diagnostics, "Diagnostics", theme::glyph::SETTINGS),
+                    (Page::Diagnostics, "Diagnostics", theme::glyph::RADIO),
                 ] {
-                    let selected =
-                        self.page == page || (page == Page::Devices && self.page == Page::Pair);
-                    let response = widgets::sidebar_item(ui, title, icon, selected, p);
+                    let selected = self.page == page;
+                    let response = widgets::sidebar_item(ui, title, icon, selected, t, p);
                     if response.clicked() {
                         self.page = page;
                     }
                     ui.add_space(4.0);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-                    widgets::separator(ui, p);
-                    ui.add_space(10.0);
                     let (label, color) = if !self.connected {
                         ("Service offline", p.text_faint())
                     } else if self.capture_enabled {
@@ -429,75 +496,34 @@ impl HopscotApp {
                     } else {
                         ("Service connected", Color32::from_rgb(75, 176, 112))
                     };
-                    ui.horizontal(|ui| {
-                        ui.painter().circle_filled(
-                            ui.cursor().min + Vec2::new(6.0, 10.0),
-                            4.0,
-                            color,
-                        );
-                        ui.add_space(16.0);
-                        ui.label(
-                            RichText::new(label)
-                                .font(theme::semibold(12.0))
-                                .color(p.text()),
-                        );
-                    });
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Keyboard + mouse over LAN")
-                            .font(theme::regular(10.5))
-                            .color(p.text_faint()),
+                    let (status_rect, status_resp) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 28.0),
+                        egui::Sense::hover(),
                     );
-                });
-            });
-    }
-
-    fn topbar(&mut self, ui: &mut egui::Ui) {
-        let p = self.palette;
-        egui::Panel::top("product_topbar")
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(p.chrome())
-                    .corner_radius(20)
-                    .outer_margin(Margin::same(12))
-                    .inner_margin(Margin::symmetric(24, 14)),
-            )
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        let title = match self.page {
-                            Page::Workspace => "Workspace",
-                            Page::Devices => "Your devices",
-                            Page::Pair => "Pair a device",
-                            Page::Settings => "Settings",
-                            Page::Diagnostics => "Diagnostics",
-                        };
-                        ui.label(RichText::new(title).font(theme::bold(22.0)).color(p.text()));
-                        ui.label(
-                            RichText::new("One keyboard and mouse, across your computers")
-                                .font(theme::regular(12.0))
-                                .color(p.text_faint()),
+                    if t > 0.5 {
+                        widgets::tooltip(status_resp, label);
+                    }
+                    ui.painter().circle_filled(
+                        status_rect.left_center() + Vec2::new(20.0, 0.0),
+                        4.5,
+                        color,
+                    );
+                    if label_alpha > 0.01 {
+                        ui.painter().with_clip_rect(status_rect).text(
+                            status_rect.left_center() + Vec2::new(36.0, 0.0),
+                            Align2::LEFT_CENTER,
+                            label,
+                            theme::semibold(12.0),
+                            p.text().gamma_multiply(label_alpha),
                         );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let label = if self.light_theme { "Light" } else { "Dark" };
-                        if widgets::chip(ui, label, true, p).clicked() {
-                            self.light_theme = !self.light_theme;
-                            self.palette = theme::Palette::hopscot(self.light_theme);
-                            theme::install_style(ui.ctx(), self.palette);
-                        }
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new(if self.connected {
-                                "CONNECTED"
-                            } else {
-                                "CONNECTING"
-                            })
-                            .font(theme::semibold(10.0))
-                            .color(p.text_faint()),
-                        );
-                    });
+                    }
+                    ui.add_space(8.0);
+                    widgets::separator(ui, p);
+                    ui.add_space(8.0);
+                    if widgets::theme_toggle_item(ui, self.light_theme, t, p).clicked() {
+                        self.light_theme = !self.light_theme;
+                        ui.ctx().request_repaint();
+                    }
                 });
             });
     }
@@ -527,92 +553,218 @@ impl HopscotApp {
                 ui.ctx().request_repaint_after(remaining);
             }
         }
-        arrive::card(ui, palette, "arrangement", 0, |ui| {
+        ui.label(
+            RichText::new("Workspace")
+                .font(theme::bold(24.0))
+                .color(palette.text()),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Arrange connected screens and control active input sharing.")
+                .font(theme::regular(13.0))
+                .color(palette.text_faint()),
+        );
+        ui.add_space(16.0);
+
+        let total = self.devices.len();
+        let active = self
+            .devices
+            .values()
+            .filter(|device| device.state.active)
+            .count();
+        let reachable = self
+            .devices
+            .values()
+            .filter(|device| device.state.alive)
+            .count();
+
+        arrive::card(ui, palette, "workspace-status", 0, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                ui.heading("Screen arrangement");
-                let active = self
-                    .devices
-                    .values()
-                    .filter(|device| device.state.active)
-                    .count();
-                ui.label(format!("{active} enabled"));
-                if !self.paused_outgoing.is_empty() {
-                    if ui
-                        .add_enabled(
-                            self.connected && self.outgoing_pause_started.is_none(),
-                            egui::Button::new(if self.outgoing_pause_started.is_some() {
-                                "Pausing…"
-                            } else {
-                                "Resume outgoing sharing"
-                            }),
-                        )
-                        .clicked()
+                ui.vertical(|ui| {
+                    let service_label = if !self.connected {
+                        "Service offline"
+                    } else if self.capture_enabled && self.emulation_enabled {
+                        "Sharing & receiving ready"
+                    } else if self.capture_enabled {
+                        "Input capture ready"
+                    } else if self.emulation_enabled {
+                        "Remote emulation ready"
+                    } else {
+                        "Service connected"
+                    };
+                    ui.label(
+                        RichText::new(service_label)
+                            .font(theme::semibold(15.0))
+                            .color(palette.text()),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{reachable} reachable · {active} enabled · {total} paired"
+                        ))
+                        .font(theme::regular(12.0))
+                        .color(palette.text_dim()),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if !self.paused_outgoing.is_empty() {
+                        let pausing = self.outgoing_pause_started.is_some();
+                        let label = if pausing {
+                            "Pausing…"
+                        } else {
+                            "Resume sharing"
+                        };
+                        if ui
+                            .add_enabled_ui(self.connected && !pausing, |ui| {
+                                widgets::pill(ui, label, None, true, palette)
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            let targets = resume_targets(&self.devices, &self.paused_outgoing);
+                            self.paused_outgoing.retain(|handle| {
+                                self.devices
+                                    .get(handle)
+                                    .is_some_and(|device| !device.state.active)
+                            });
+                            for handle in targets {
+                                self.request(FrontendRequest::Activate(handle, true));
+                                self.paused_outgoing.remove(&handle);
+                            }
+                            if !self.paused_outgoing.is_empty() {
+                                self.message = Some(
+                                    "Some devices are still paused because their edges are occupied."
+                                        .into(),
+                                );
+                            }
+                        }
+                    } else if active > 0
+                        && ui
+                            .add_enabled_ui(self.connected, |ui| {
+                                widgets::pill(ui, "Pause sharing", None, false, palette)
+                            })
+                            .inner
+                            .clicked()
                     {
-                        let targets = resume_targets(&self.devices, &self.paused_outgoing);
-                        self.paused_outgoing.retain(|handle| {
-                            self.devices
-                                .get(handle)
-                                .is_some_and(|device| !device.state.active)
-                        });
-                        for handle in targets {
-                            self.request(FrontendRequest::Activate(handle, true));
-                            self.paused_outgoing.remove(&handle);
-                        }
-                        if !self.paused_outgoing.is_empty() {
-                            self.message = Some(
-                                "Some devices are still paused because their edges are occupied."
-                                    .into(),
-                            );
+                        let active_handles: Vec<_> = self
+                            .devices
+                            .iter()
+                            .filter_map(|(&handle, device)| device.state.active.then_some(handle))
+                            .collect();
+                        self.paused_outgoing.extend(active_handles.iter().copied());
+                        self.outgoing_pause_started = Some(Instant::now());
+                        ui.ctx().request_repaint_after(Duration::from_secs(3));
+                        for handle in active_handles {
+                            self.request(FrontendRequest::Activate(handle, false));
                         }
                     }
-                } else if active > 0
-                    && ui
-                        .add_enabled(self.connected, egui::Button::new("Pause outgoing sharing"))
-                        .clicked()
-                {
-                    let active: Vec<_> = self
-                        .devices
-                        .iter()
-                        .filter_map(|(&handle, device)| device.state.active.then_some(handle))
-                        .collect();
-                    self.paused_outgoing.extend(active.iter().copied());
-                    self.outgoing_pause_started = Some(Instant::now());
-                    ui.ctx().request_repaint_after(Duration::from_secs(3));
-                    for handle in active {
-                        self.request(FrontendRequest::Activate(handle, false));
+                    if widgets::chip(
+                        ui,
+                        "Multi-monitor preview",
+                        self.multi_monitor_preview,
+                        palette,
+                    )
+                    .clicked()
+                    {
+                        self.multi_monitor_preview = !self.multi_monitor_preview;
                     }
+                });
+            });
+        });
+
+        ui.add_space(14.0);
+
+        arrive::card(ui, palette, "arrangement", 1, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new("Screen arrangement")
+                        .font(theme::bold(17.0))
+                        .color(palette.text()),
+                );
+                if self.arrangement_draft.is_some() {
+                    ui.label(
+                        RichText::new("• Unsaved draft")
+                            .font(theme::semibold(12.0))
+                            .color(palette.accent),
+                    );
                 }
             });
-            ui.label("Drag a computer to an edge, or choose an edge below.");
+            ui.label(
+                RichText::new("Drag a peer tile to an edge, use arrow keys when selected, or edit controls below.")
+                    .font(theme::regular(12.0))
+                    .color(palette.text_dim()),
+            );
             if self.connected && !self.capabilities.alignment_offsets {
-                ui.label("Alignment offsets require the matching Hopscot service.");
+                ui.label(
+                    RichText::new("Alignment offsets require the matching Hopscot service.")
+                        .font(theme::regular(11.5))
+                        .color(palette.text_faint()),
+                );
             }
             ui.add_space(8.0);
 
-            let screens: Vec<_> = self
+            let local_resolution = ui.ctx().input(|i| i.viewport().monitor_size).map_or(
+                arrangement::Resolution::default(),
+                |size| {
+                    let ppp = ui.ctx().pixels_per_point();
+                    arrangement::Resolution {
+                        width: (size.x * ppp).round().max(640.0) as u32,
+                        height: (size.y * ppp).round().max(480.0) as u32,
+                    }
+                },
+            );
+            let local_ip = format!("Port {}", self.listen_port);
+            let connected_devices: Vec<(ClientHandle, &Device)> = self
                 .devices
                 .iter()
-                .map(|(&handle, device)| {
+                .map(|(&handle, device)| (handle, device))
+                .collect();
+            let peer_ips: Vec<String> = connected_devices
+                .iter()
+                .map(|(_, device)| {
+                    device
+                        .state
+                        .active_addr
+                        .map(|addr| addr.ip().to_string())
+                        .or_else(|| device.config.fix_ips.first().map(ToString::to_string))
+                        .or_else(|| device.state.ips.iter().next().map(ToString::to_string))
+                        .unwrap_or_else(|| "No IP".to_string())
+                })
+                .collect();
+            let screens: Vec<_> = connected_devices
+                .iter()
+                .enumerate()
+                .map(|(idx, &(handle, device))| {
                     let placement = self
                         .arrangement_draft
                         .filter(|draft| draft.0 == handle)
                         .map_or_else(|| Self::placement(device), |draft| draft.2);
+                    let (status, kind) = if device.state.alive {
+                        ("Reachable", arrangement::TileKind::Reachable)
+                    } else if device.state.active {
+                        ("Enabled", arrangement::TileKind::Enabled)
+                    } else {
+                        ("Paused", arrangement::TileKind::Paused)
+                    };
+                    let resolution = self
+                        .peer_resolutions
+                        .get(&handle)
+                        .copied()
+                        .unwrap_or_default();
                     arrangement::Screen {
                         handle,
+                        index: idx + 2,
                         placement,
+                        kind,
+                        resolution,
                         name: device
                             .config
                             .hostname
                             .as_deref()
                             .unwrap_or("Unnamed device"),
-                        status: if device.state.alive {
-                            "Reachable"
-                        } else if device.state.active {
-                            "Enabled"
-                        } else {
-                            "Paused"
-                        },
+                        ip: &peer_ips[idx],
+                        status,
                     }
                 })
                 .collect();
@@ -624,9 +776,13 @@ impl HopscotApp {
             let (selected, edited) = arrangement::show(
                 ui,
                 palette,
+                "This computer",
+                &local_ip,
+                local_resolution,
                 &screens,
                 self.selected,
                 editable,
+                self.multi_monitor_preview,
                 &mut self.arrangement_drag,
                 self.crossing,
             );
@@ -690,10 +846,17 @@ impl HopscotApp {
                                     }
                                 });
                             ui.add_enabled_ui(self.capabilities.alignment_offsets, |ui| {
-                                ui.add(
-                                    egui::Slider::new(&mut placement.offset, -1.0..=1.0)
-                                        .step_by(0.01)
-                                        .text("Alignment"),
+                                widgets::slider(
+                                    ui,
+                                    &mut placement.offset,
+                                    -1.0..=1.0,
+                                    "Alignment",
+                                    palette,
+                                );
+                                ui.label(
+                                    RichText::new(format!("{:+.0}%", placement.offset * 100.0))
+                                        .font(theme::regular(12.0))
+                                        .color(palette.text_dim()),
                                 );
                                 if ui.button("Center").clicked() {
                                     placement.offset = 0.0;
@@ -704,6 +867,34 @@ impl HopscotApp {
                     if placement != before {
                         self.stage_placement(handle, placement);
                     }
+                    ui.add_space(6.0);
+                    let current_res = self
+                        .peer_resolutions
+                        .get(&handle)
+                        .copied()
+                        .unwrap_or_default();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Display size (preview)")
+                                .font(theme::regular(12.0))
+                                .color(palette.text_dim()),
+                        );
+                        for (label, w, h) in [
+                            ("1280×720", 1280, 720),
+                            ("1920×1080", 1920, 1080),
+                            ("1920×1200", 1920, 1200),
+                            ("2560×1440", 2560, 1440),
+                            ("3840×2160", 3840, 2160),
+                        ] {
+                            let res = arrangement::Resolution {
+                                width: w,
+                                height: h,
+                            };
+                            if widgets::chip(ui, label, current_res == res, palette).clicked() {
+                                self.peer_resolutions.insert(handle, res);
+                            }
+                        }
+                    });
                     if !sharing
                         && self.connected
                         && ui.button("Enable sharing for selected device").clicked()
@@ -731,16 +922,17 @@ impl HopscotApp {
                     ui.label("Unsaved layout change");
                 }
                 ui.horizontal(|ui| {
+                    let apply_ready = self.connected
+                        && self.arrangement_sent_at.is_none()
+                        && !unavailable
+                        && !occupied
+                        && (self.capabilities.alignment_offsets
+                            || placement.offset == original.offset);
                     if ui
-                        .add_enabled(
-                            self.connected
-                                && self.arrangement_sent_at.is_none()
-                                && !unavailable
-                                && !occupied
-                                && (self.capabilities.alignment_offsets
-                                    || placement.offset == original.offset),
-                            egui::Button::new("Apply"),
-                        )
+                        .add_enabled_ui(apply_ready, |ui| {
+                            widgets::pill(ui, "Apply", None, true, palette)
+                        })
+                        .inner
                         .clicked()
                     {
                         if placement.edge != original.edge {
@@ -753,10 +945,10 @@ impl HopscotApp {
                         ui.ctx().request_repaint_after(Duration::from_secs(3));
                     }
                     if ui
-                        .add_enabled(
-                            self.arrangement_sent_at.is_none(),
-                            egui::Button::new("Revert"),
-                        )
+                        .add_enabled_ui(self.arrangement_sent_at.is_none(), |ui| {
+                            widgets::pill(ui, "Reset", None, false, palette)
+                        })
+                        .inner
                         .clicked()
                     {
                         self.arrangement_draft = None;
@@ -795,22 +987,45 @@ impl HopscotApp {
     fn devices_page(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         ui.horizontal(|ui| {
-            ui.label(
-                RichText::new("Configured devices")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
-            );
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new("Devices")
+                        .font(theme::bold(24.0))
+                        .color(p.text()),
+                );
+                ui.label(
+                    RichText::new("Manage paired computers, input sharing, and per-device sync.")
+                        .font(theme::regular(13.0))
+                        .color(p.text_faint()),
+                );
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::pill(ui, "Add device", Some(theme::glyph::PLUS), true, p).clicked() {
+                if widgets::pill(ui, "Pair a device", Some(theme::glyph::LINK), true, p).clicked()
+                {
                     self.page = Page::Pair;
                 }
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(16.0);
         if self.devices.is_empty() {
             arrive::card(ui, p, "devices-empty", 0, |ui| {
-                ui.heading("No configured devices");
-                ui.label("Pair another computer to share your keyboard and mouse.");
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("No configured devices")
+                        .font(theme::bold(17.0))
+                        .color(p.text()),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Pair another computer with a 2-minute code to share your keyboard and mouse.")
+                        .font(theme::regular(12.5))
+                        .color(p.text_dim()),
+                );
+                ui.add_space(12.0);
+                if widgets::pill(ui, "Pair a device", Some(theme::glyph::LINK), true, p).clicked()
+                {
+                    self.page = Page::Pair;
+                }
             });
             return;
         }
@@ -922,6 +1137,8 @@ impl HopscotApp {
                     .desired_width(f32::INFINITY),
             );
             ui.add_space(14.0);
+            self.clipboard.show(ui, handle, alive, active, p);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
                 if widgets::pill(ui, "Save device", Some(theme::glyph::CHECK), true, p).clicked() {
                     self.save_device(handle);
@@ -972,128 +1189,618 @@ impl HopscotApp {
 
     fn pair_page(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
-        if ui.button("Back to devices").clicked() {
-            self.page = Page::Devices;
-            return;
-        }
+        ui.label(
+            RichText::new("Pair a device")
+                .font(theme::bold(24.0))
+                .color(p.text()),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new(
+                "Link two computers on your local network with a temporary 2-minute code.",
+            )
+            .font(theme::regular(13.5))
+            .color(p.text_faint()),
+        );
+        ui.add_space(14.0);
+
         if !self.capabilities.pairing_codes {
-            ui.label(if self.connected {
-                "Pairing codes require the matching Hopscot service."
-            } else {
-                "Connect to the Hopscot service to pair a device."
+            let max_w = ui.available_width().min(672.0);
+            ui.vertical_centered(|ui| {
+                ui.allocate_ui(Vec2::new(max_w, 0.0), |ui| {
+                    arrive::card(ui, p, "pair-unavailable", 0, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(
+                            RichText::new(if self.connected {
+                                "Pairing codes require the matching Hopscot service."
+                            } else {
+                                "Service offline — start the Hopscot service to pair devices."
+                            })
+                            .font(theme::semibold(14.0))
+                            .color(p.text()),
+                        );
+                        if self.connected {
+                            ui.add_space(8.0);
+                            if widgets::pill(ui, "Open fingerprint settings", None, false, p)
+                                .clicked()
+                            {
+                                self.page = Page::Settings;
+                            }
+                        }
+                    });
+                    ui.add_space(12.0);
+                    self.manual_peer_form(ui);
+                });
             });
-            if self.connected && ui.button("Open fingerprint settings").clicked() {
-                self.page = Page::Settings;
-            }
-            self.manual_peer_form(ui);
             return;
         }
-        ui.vertical(|ui| {
-            arrive::card(ui, p, "pair-create", 0, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_min_width(360.0);
-                    ui.label(RichText::new("Create a pairing code").font(theme::bold(17.0)).color(p.text()));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Show a temporary code here, then enter it on the computer you want to pair.").font(theme::regular(12.0)).color(p.text_dim()));
-                    ui.add_space(14.0);
-                    let can_start = self.connected && self.pairing_id.is_none();
-                    if ui.add_enabled_ui(can_start, |ui| {
-                        widgets::pill(ui, "Generate code", Some(theme::glyph::PLUS), true, p)
-                    }).inner.clicked() {
-                        let id = lan_mouse_ipc::pairing_request_id();
-                        self.pairing_id = Some(id);
-                        self.pairing_reply_by = Some(Instant::now() + Duration::from_secs(5));
-                        self.request(FrontendRequest::HostPairing { id, port: lan_mouse_ipc::DEFAULT_PAIRING_PORT });
+
+        let current_tab = match self.pair_tab {
+            PairTab::Share => 0,
+            PairTab::Connect => 1,
+        };
+        if let Some(next) = widgets::segmented_tabs(
+            ui,
+            "pair-mode-tabs",
+            current_tab,
+            &[
+                ("Share", theme::glyph::MONITOR),
+                ("Connect", theme::glyph::LINK),
+            ],
+            p,
+        ) {
+            arrive::restart_sections(ui.ctx());
+            ui.ctx().request_repaint();
+            self.pair_tab = if next == 0 {
+                PairTab::Share
+            } else {
+                PairTab::Connect
+            };
+        }
+
+        ui.add_space(14.0);
+
+        let max_w = ui.available_width().min(672.0);
+        ui.vertical_centered(|ui| {
+            ui.allocate_ui(Vec2::new(max_w, 0.0), |ui| {
+                ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    match self.pair_tab {
+                        PairTab::Share => self.pair_host_card(ui),
+                        PairTab::Connect => self.pair_join_card(ui),
                     }
-                    if let Some(code) = &self.pair_code {
-                        let remaining = code.expires_at.saturating_duration_since(Instant::now());
-                        if remaining.is_zero() {
-                            ui.label("This code has expired.");
-                        } else {
-                            ui.ctx().request_repaint_after(remaining.min(Duration::from_secs(1)));
-                            let seconds = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-                            ui.add_space(16.0);
-                            ui.label(RichText::new(&code.code).font(FontId::monospace(34.0)).strong().color(p.accent));
-                            ui.label(format!("Expires in {seconds} seconds"));
-                            ui.label(format!("Port {} · {}", code.port, code.ips.iter().map(ToString::to_string).collect::<Vec<_>>().join(" · ")));
+                    ui.add_space(12.0);
+                    self.manual_peer_form(ui);
+                });
+            });
+        });
+    }
+
+    fn generate_pairing_code(&mut self) {
+        self.pair_code = None;
+        self.selected_host_ip = 0;
+        let id = lan_mouse_ipc::pairing_request_id();
+        self.pairing_id = Some(id);
+        self.pairing_reply_by = Some(Instant::now() + Duration::from_secs(5));
+        self.request(FrontendRequest::HostPairing {
+            id,
+            port: lan_mouse_ipc::DEFAULT_PAIRING_PORT,
+        });
+    }
+
+    fn pair_host_card(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        let note = if self.connected {
+            "The other computer can use this code for up to two minutes."
+        } else {
+            "Start the local Hopscot service to generate a code."
+        };
+        pair_card(ui, p, "pair-create", 0, note, |ui| {
+            let active_code = self.pair_code.as_ref().and_then(|c| {
+                let rem = c.expires_at.saturating_duration_since(Instant::now());
+                (!rem.is_zero()).then_some((c, rem))
+            });
+            let is_active = active_code.is_some();
+
+            ui.horizontal(|ui| {
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(icon_rect, 10.0, p.accent.gamma_multiply(0.14));
+                widgets::icon_at(
+                    ui,
+                    icon_rect.center(),
+                    theme::glyph::MONITOR,
+                    17.0,
+                    p.accent,
+                );
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Share this computer")
+                            .font(theme::bold(16.5))
+                            .color(p.text()),
+                    );
+                    ui.label(
+                        RichText::new("Host a pairing code")
+                            .font(theme::regular(12.0))
+                            .color(p.text_dim()),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui
+                        .add_enabled_ui(is_active, |ui| {
+                            widgets::pill(ui, "Share", Some(theme::glyph::COPY), false, p)
+                        })
+                        .inner
+                        .clicked()
+                        && let Some((code, _)) = active_code
+                    {
+                        let ip_str = code
+                            .ips
+                            .get(self.selected_host_ip)
+                            .or_else(|| code.ips.first())
+                            .map(|ip| SocketAddr::new(*ip, code.port).to_string())
+                            .unwrap_or_else(|| format!("Port {}", code.port));
+                        ui.ctx().copy_text(format!("{ip_str} · {}", code.code));
+                        self.message = Some("Copied host address and pairing code.".into());
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Host IP address")
+                    .font(theme::regular(11.5))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(6.0);
+
+            let (display_ip, extra_ips): (String, Vec<String>) = if let Some((code, _)) =
+                active_code
+            {
+                let all: Vec<String> = code
+                    .ips
+                    .iter()
+                    .map(|ip| SocketAddr::new(*ip, code.port).to_string())
+                    .collect();
+                let primary = all
+                    .get(self.selected_host_ip)
+                    .or_else(|| all.first())
+                    .cloned()
+                    .unwrap_or_else(|| format!("0.0.0.0:{}", code.port));
+                (primary, all)
+            } else {
+                let ip = local_lan_ip()
+                    .map(|ip| format!("{ip}:{}", lan_mouse_ipc::DEFAULT_PAIRING_PORT))
+                    .unwrap_or_else(|| format!("0.0.0.0:{}", lan_mouse_ipc::DEFAULT_PAIRING_PORT));
+                (ip, Vec::new())
+            };
+
+            Frame::new()
+                .fill(p.inset())
+                .corner_radius(14)
+                .stroke(Stroke::new(1.0, p.glass(0.10)))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 38.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (net_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
+                            ui.painter().rect_filled(
+                                net_rect,
+                                8.0,
+                                p.secondary_accent().gamma_multiply(0.18),
+                            );
+                            widgets::icon_at(
+                                ui,
+                                net_rect.center(),
+                                theme::glyph::RADIO,
+                                15.0,
+                                p.secondary_accent(),
+                            );
+                            ui.add_space(8.0);
+                            ui.label(
+                                RichText::new(&display_ip)
+                                    .font(FontId::monospace(14.5))
+                                    .color(p.text()),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::pill(ui, "Copy IP", Some(theme::glyph::COPY), false, p)
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(display_ip.clone());
+                                    self.message = Some(format!("Copied {display_ip}"));
+                                }
+                            });
+                        },
+                    );
+                });
+
+            if extra_ips.len() > 1 {
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, addr) in extra_ips.iter().enumerate() {
+                        if widgets::chip(ui, addr, idx == self.selected_host_ip, p).clicked() {
+                            self.selected_host_ip = idx;
                         }
                     }
-                    if let Some(id) = self.pairing_id
-                        && widgets::pill(ui, "Cancel pairing", Some(theme::glyph::X), false, p).clicked()
-                    {
-                        self.request(FrontendRequest::CancelPairing { id });
-                        self.pairing_id = None;
+                });
+            }
+
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("6-digit pairing code")
+                    .font(theme::regular(11.5))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(6.0);
+            let code_str = active_code.map_or("", |(c, _)| c.code.as_str());
+            widgets::digit_tiles_readonly(ui, code_str, p);
+
+            ui.add_space(12.0);
+            let active_t = theme::anim_bool(ui.ctx(), "pair-share-active", is_active, 0.28);
+            if let Some((code, remaining)) = active_code {
+                ui.ctx()
+                    .request_repaint_after(remaining.min(Duration::from_millis(250)));
+                let mut regenerate = false;
+                let mut cancel = false;
+                let code_copy = code.code.clone();
+                ui.scope(|ui| {
+                    ui.multiply_opacity(active_t);
+                    ui.vertical_centered(|ui| {
+                        ui.horizontal(|ui| {
+                            let gap_w = (ui.available_width() - 362.0).max(0.0) / 2.0;
+                            ui.add_space(gap_w);
+                            if widgets::pill(ui, "Copy code", Some(theme::glyph::COPY), false, p)
+                                .clicked()
+                            {
+                                ui.ctx().copy_text(code_copy);
+                                self.message = Some("Pairing code copied.".into());
+                            }
+                            if widgets::pill(
+                                ui,
+                                "Regenerate code",
+                                Some(theme::glyph::REPEAT),
+                                false,
+                                p,
+                            )
+                            .clicked()
+                            {
+                                regenerate = true;
+                            }
+                            cancel = widgets::pill(ui, "Cancel", Some(theme::glyph::X), false, p)
+                                .clicked();
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+                    let mins = secs / 60;
+                    let rem_secs = secs % 60;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Expires in")
+                                .font(theme::regular(12.0))
+                                .color(p.text_dim()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{mins:02}:{rem_secs:02}"))
+                                    .font(FontId::monospace(12.5))
+                                    .strong()
+                                    .color(p.accent),
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let fraction = (remaining.as_secs_f32() / 120.0).clamp(0.0, 1.0);
+                    let (bar_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 6.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(bar_rect, 3.0, p.glass(0.10));
+                    let fill_rect = egui::Rect::from_min_size(
+                        bar_rect.min,
+                        Vec2::new(bar_rect.width() * fraction, bar_rect.height()),
+                    );
+                    ui.painter().rect_filled(fill_rect, 3.0, p.accent);
+
+                    if regenerate {
+                        if let Some(old_id) = self.pairing_id {
+                            self.pending_host_regenerate = Some(old_id);
+                            self.pair_code = None;
+                            self.pairing_reply_by = Some(Instant::now() + Duration::from_secs(5));
+                            self.request(FrontendRequest::CancelPairing { id: old_id });
+                            ui.ctx().request_repaint();
+                        }
+                    } else if cancel {
+                        self.pending_host_regenerate = None;
+                        if let Some(id) = self.pairing_id.take() {
+                            self.request(FrontendRequest::CancelPairing { id });
+                        }
                         self.pairing_reply_by = None;
                         self.pair_code = None;
                         self.message = None;
                     }
                 });
-            });
-            ui.add_space(14.0);
-            arrive::card(ui, p, "pair-join", 1, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_min_width(360.0);
-                    ui.label(RichText::new("Join a computer").font(theme::bold(17.0)).color(p.text()));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Enter the address and temporary code shown on the other computer.").font(theme::regular(12.0)).color(p.text_dim()));
-                    ui.add_space(14.0);
-                    ui.label(RichText::new("Address").font(theme::regular(11.0)).color(p.text_dim()));
-                    ui.add(egui::TextEdit::singleline(&mut self.join_address).hint_text("192.168.1.20:4243").desired_width(280.0));
-                    ui.add_space(8.0);
-                    ui.label(RichText::new("Six-digit code").font(theme::regular(11.0)).color(p.text_dim()));
-                    ui.add(egui::TextEdit::singleline(&mut self.join_code).hint_text("000000").desired_width(160.0).char_limit(6));
-                    ui.add_space(14.0);
-                    if ui.add_enabled_ui(self.connected && self.pairing_id.is_none(), |ui| {
-                        widgets::pill(ui, "Pair", Some(theme::glyph::LINK), true, p)
-                    }).inner.clicked() {
-                        self.join();
+            } else {
+                ui.vertical_centered(|ui| {
+                    if let Some(id) = self.pairing_id {
+                        ui.label(
+                            RichText::new(if self.pending_host_regenerate.is_some() {
+                                "Regenerating pairing code…"
+                            } else {
+                                if self.pair_code.is_some() {
+                                    "Pairing code expired."
+                                } else {
+                                    "Requesting code from service…"
+                                }
+                            })
+                            .font(theme::regular(12.5))
+                            .color(p.text_dim()),
+                        );
+                        ui.add_space(8.0);
+                        if widgets::pill(ui, "Cancel", Some(theme::glyph::X), false, p).clicked() {
+                            self.pending_host_regenerate = None;
+                            self.request(FrontendRequest::CancelPairing { id });
+                            self.pairing_id = None;
+                            self.pairing_reply_by = None;
+                        }
+                    } else if ui
+                        .add_enabled_ui(self.connected, |ui| {
+                            widgets::pill(ui, "Generate code", Some(theme::glyph::PLUS), true, p)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.generate_pairing_code();
+                        ui.ctx().request_repaint();
                     }
                 });
-            });
+            }
         });
-        ui.add_space(14.0);
-        self.manual_peer_form(ui);
+    }
+
+    fn pair_join_card(&mut self, ui: &mut egui::Ui) {
+        let p = self.palette;
+        let note = if self.connected {
+            "Both computers must be on the same local network."
+        } else {
+            "Start the local Hopscot service to connect."
+        };
+        pair_card(ui, p, "pair-join", 1, note, |ui| {
+            ui.horizontal(|ui| {
+                let (icon_rect, _) =
+                    ui.allocate_exact_size(Vec2::splat(36.0), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    icon_rect,
+                    10.0,
+                    p.secondary_accent().gamma_multiply(0.16),
+                );
+                widgets::icon_at(
+                    ui,
+                    icon_rect.center(),
+                    theme::glyph::LINK,
+                    17.0,
+                    p.secondary_accent(),
+                );
+                ui.add_space(8.0);
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new("Connect to another computer")
+                            .font(theme::bold(16.5))
+                            .color(p.text()),
+                    );
+                    ui.label(
+                        RichText::new("Join with code")
+                            .font(theme::regular(12.0))
+                            .color(p.text_dim()),
+                    );
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (badge_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(48.0, 24.0), egui::Sense::hover());
+                    ui.painter().rect_filled(
+                        badge_rect,
+                        12.0,
+                        p.secondary_accent().gamma_multiply(0.16),
+                    );
+                    ui.painter().text(
+                        badge_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "LAN",
+                        theme::semibold(11.0),
+                        p.secondary_accent(),
+                    );
+                });
+            });
+
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("Host address")
+                    .font(theme::regular(11.5))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(6.0);
+            let host_id = egui::Id::unique("pair-join-host");
+            let host_focused = ui.ctx().memory(|m| m.has_focus(host_id));
+            Frame::new()
+                .fill(p.inset())
+                .corner_radius(14)
+                .stroke(Stroke::new(
+                    if host_focused { 1.5 } else { 1.0 },
+                    if host_focused {
+                        p.accent
+                    } else {
+                        p.glass(0.10)
+                    },
+                ))
+                .inner_margin(Margin::symmetric(12, 10))
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 38.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (net_rect, _) =
+                                ui.allocate_exact_size(Vec2::splat(30.0), egui::Sense::hover());
+                            ui.painter().rect_filled(
+                                net_rect,
+                                8.0,
+                                p.secondary_accent().gamma_multiply(0.18),
+                            );
+                            widgets::icon_at(
+                                ui,
+                                net_rect.center(),
+                                theme::glyph::RADIO,
+                                15.0,
+                                p.secondary_accent(),
+                            );
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.join_address)
+                                    .id(host_id)
+                                    .frame(Frame::NONE)
+                                    .align(Align2::LEFT_CENTER)
+                                    .font(FontId::monospace(14.5))
+                                    .text_color(p.text())
+                                    .hint_text("192.168.1.42:4243")
+                                    .desired_width(ui.available_width()),
+                            );
+                        },
+                    );
+                });
+
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("6-digit pairing code")
+                    .font(theme::regular(11.5))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(6.0);
+            let enter_pressed =
+                widgets::otp_digit_inputs(ui, "pair-join-otp", &mut self.join_digits, p);
+            self.join_code = self.join_digits.concat();
+
+            ui.add_space(12.0);
+            let joining = self.pairing_id.is_some() && self.pair_code.is_none();
+            let mut trigger_connect = enter_pressed;
+            ui.vertical_centered(|ui| {
+                if ui
+                    .add_enabled_ui(self.connected && self.pairing_id.is_none(), |ui| {
+                        widgets::pill(
+                            ui,
+                            if joining { "Connecting…" } else { "Connect" },
+                            Some(theme::glyph::LINK),
+                            true,
+                            p,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    trigger_connect = true;
+                }
+                if joining && let Some(id) = self.pairing_id {
+                    ui.add_space(6.0);
+                    if widgets::pill(ui, "Cancel", Some(theme::glyph::X), false, p).clicked() {
+                        self.request(FrontendRequest::CancelPairing { id });
+                        self.pairing_id = None;
+                        self.pairing_reply_by = None;
+                    }
+                }
+                ui.add_space(8.0);
+                if ui
+                    .add_enabled(
+                        self.connected,
+                        egui::Button::new(
+                            RichText::new("Verify prompt")
+                                .font(theme::semibold(12.5))
+                                .color(p.secondary_accent()),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.pending_authorization = Some(Authorization::Manual(String::new()));
+                    self.authorization_name.clear();
+                }
+            });
+            if trigger_connect && self.connected && self.pairing_id.is_none() {
+                self.join();
+            }
+        });
     }
 
     fn manual_peer_form(&mut self, ui: &mut egui::Ui) {
         if !self.capabilities.manual_peers {
             return;
         }
-        egui::CollapsingHeader::new("Add by hostname or IP").show(ui, |ui| {
-            ui.label("This adds a layout entry. You still need to verify the peer's fingerprint.");
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Hostname or IP");
-                ui.add(egui::TextEdit::singleline(&mut self.manual_host).desired_width(220.0));
-                ui.label("Port");
-                ui.add(egui::TextEdit::singleline(&mut self.manual_port).desired_width(65.0));
-            });
-            if ui
-                .add_enabled(
-                    self.connected && !self.adding_manual_peer,
-                    egui::Button::new(if self.adding_manual_peer {
-                        "Adding device…"
-                    } else {
-                        "Add to layout"
-                    }),
-                )
-                .clicked()
-            {
-                let host = self.manual_host.trim();
-                match self.manual_port.trim().parse::<u16>() {
-                    Ok(port) if port > 0 && !host.is_empty() => {
-                        self.adding_manual_peer = true;
-                        self.request(FrontendRequest::AddManualPeer {
-                            host: host.to_owned(),
-                            port,
-                        });
-                    }
-                    _ => {
-                        self.message = Some(
-                            "Enter a hostname or IP address and a port from 1 to 65535.".into(),
+        let p = self.palette;
+        arrive::card(ui, p, "pair-manual", 2, |ui| {
+            ui.set_min_width(ui.available_width());
+            egui::CollapsingHeader::new(
+                RichText::new("Add manually by hostname or IP (advanced)")
+                    .font(theme::semibold(13.0))
+                    .color(p.text_dim()),
+            )
+            .show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new("Adds a layout entry without exchanging keys. You will still need to trust the peer's fingerprint in Settings.")
+                        .font(theme::regular(12.0))
+                        .color(p.text_dim()),
+                );
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Hostname or IP");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.manual_host)
+                            .hint_text("workstation.local")
+                            .desired_width(220.0),
+                    );
+                    ui.label("Port");
+                    ui.add(egui::TextEdit::singleline(&mut self.manual_port).desired_width(72.0));
+                });
+                ui.add_space(8.0);
+                if ui
+                    .add_enabled_ui(self.connected && !self.adding_manual_peer, |ui| {
+                        widgets::pill(
+                            ui,
+                            if self.adding_manual_peer {
+                                "Adding device…"
+                            } else {
+                                "Add host"
+                            },
+                            Some(theme::glyph::PLUS),
+                            false,
+                            p,
                         )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    let host = self.manual_host.trim();
+                    match self.manual_port.trim().parse::<u16>() {
+                        Ok(port) if port > 0 && !host.is_empty() => {
+                            self.adding_manual_peer = true;
+                            self.request(FrontendRequest::AddManualPeer {
+                                host: host.to_owned(),
+                                port,
+                            });
+                        }
+                        _ => {
+                            self.message = Some(
+                                "Enter a hostname or IP address and a port from 1 to 65535.".into(),
+                            )
+                        }
                     }
                 }
-            }
+            });
         });
     }
 
@@ -1125,6 +1832,37 @@ impl HopscotApp {
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
+        ui.label(
+            RichText::new("Settings")
+                .font(theme::bold(24.0))
+                .color(p.text()),
+        );
+        ui.add_space(14.0);
+        arrive::card(ui, p, "settings-appearance", 0, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Appearance")
+                    .font(theme::bold(17.0))
+                    .color(p.text()),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let dark = widgets::chip(ui, "Dark", !self.light_theme, p);
+                let light = widgets::chip(ui, "Light", self.light_theme, p);
+                if dark.clicked() || light.clicked() {
+                    self.light_theme = light.clicked();
+                    ui.ctx().request_repaint();
+                }
+                let mut reduced = theme::reduced_motion(ui.ctx());
+                if ui
+                    .checkbox(&mut reduced, "Reduce interface motion")
+                    .changed()
+                {
+                    theme::set_reduced_motion(ui.ctx(), reduced);
+                }
+            });
+        });
+        ui.add_space(14.0);
         arrive::card(ui, p, "settings-computer", 0, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(
@@ -1214,72 +1952,250 @@ impl HopscotApp {
                 }
             }
         });
+        ui.add_space(14.0);
+        arrive::card(ui, p, "settings-crossing-design", 3, |ui| {
+            ui.set_min_width(ui.available_width());
+            if self.crossing_design.show(ui, p) {
+                self.message = Some(
+                    "Copied crossing presets. Merge the crossing_effects tables into your config."
+                        .into(),
+                );
+            }
+        });
+        ui.add_space(14.0);
+        let active_peers = self.devices.values().filter(|d| d.state.active).count();
+        let paused = !self.paused_outgoing.is_empty();
+        let mut tray_action = None;
+        arrive::card(ui, p, "settings-tray-mock", 4, |ui| {
+            ui.set_min_width(ui.available_width());
+            tray_action = tray_preview::show(ui, self.connected, paused, active_peers, p);
+        });
+        match tray_action {
+            Some(tray_preview::TrayAction::TogglePause) => {
+                if !self.connected {
+                    self.message = Some("Service offline — cannot toggle sharing.".into());
+                } else if paused {
+                    let targets = resume_targets(&self.devices, &self.paused_outgoing);
+                    for handle in targets {
+                        self.request(FrontendRequest::Activate(handle, true));
+                        self.paused_outgoing.remove(&handle);
+                    }
+                } else {
+                    let active_handles: Vec<_> = self
+                        .devices
+                        .iter()
+                        .filter_map(|(&h, d)| d.state.active.then_some(h))
+                        .collect();
+                    self.paused_outgoing.extend(active_handles.iter().copied());
+                    for handle in active_handles {
+                        self.request(FrontendRequest::Activate(handle, false));
+                    }
+                }
+            }
+            Some(tray_preview::TrayAction::OpenHopscot) => {
+                self.page = Page::Workspace;
+            }
+            Some(tray_preview::TrayAction::Quit) => {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            None => {}
+        }
     }
 
     fn diagnostics_page(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
+        ui.label(
+            RichText::new("Diagnostics")
+                .font(theme::bold(24.0))
+                .color(p.text()),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Inspect daemon connectivity, input sharing, peer reachability, and portal permissions.")
+                .font(theme::regular(13.0))
+                .color(p.text_faint()),
+        );
+        ui.add_space(16.0);
+
+        let total = self.devices.len();
+        let active = self.devices.values().filter(|d| d.state.active).count();
+        let reachable = self.devices.values().filter(|d| d.state.alive).count();
+        let paused_count = self.paused_outgoing.len();
+
+        let daemon_status = if self.connected {
+            "Connected"
+        } else {
+            "Daemon offline"
+        };
+        let sharing_status = if !self.connected {
+            "Unavailable (daemon offline)"
+        } else if paused_count > 0 {
+            "Sharing paused"
+        } else if active == 0 {
+            "Idle (no enabled peers)"
+        } else if self.capture_enabled {
+            "Active (capture enabled)"
+        } else {
+            "Waiting for capture permission / activation"
+        };
+        let peer_status = if !self.connected {
+            "Unavailable"
+        } else if total == 0 {
+            "No paired peers"
+        } else if reachable == 0 {
+            "Peer unreachable"
+        } else {
+            "Reachable"
+        };
+        let permissions_status = if !self.connected {
+            "Cannot check while daemon offline"
+        } else if self.capture_enabled && self.emulation_enabled {
+            "Input capture & emulation granted"
+        } else if !self.capture_enabled && !self.emulation_enabled {
+            "Permissions / portal inactive (grant InputCapture or RemoteDesktop portal)"
+        } else if !self.capture_enabled {
+            "Input capture inactive (check Wayland InputCapture portal)"
+        } else {
+            "Remote emulation inactive (check portal / permissions)"
+        };
+
         arrive::card(ui, p, "diagnostics", 0, |ui| {
-            ui.heading("Service and input");
-            let status = if self.connected {
-                "Connected"
-            } else {
-                "Offline"
-            };
-            let input_status = |enabled| match (self.connected, enabled) {
-                (false, _) => "Unavailable",
-                (true, true) => "Enabled",
-                (true, false) => "Inactive",
-            };
-            let capture = input_status(self.capture_enabled);
-            let emulation = input_status(self.emulation_enabled);
-            egui::Grid::new("diagnostic-status").show(ui, |ui| {
-                for (label, value) in [
-                    ("Local service", status),
-                    ("Input capture", capture),
-                    ("Remote input emulation", emulation),
-                ] {
-                    ui.label(label);
-                    ui.label(value);
-                    ui.end_row();
-                }
-            });
-            if ui.button("Copy service status").clicked() {
-                ui.ctx().copy_text(format!(
-                    "Hopscot service: {status}\nInput capture: {capture}\nRemote input emulation: {emulation}"
-                ));
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Live status")
+                    .font(theme::bold(17.0))
+                    .color(p.text()),
+            );
+            ui.add_space(10.0);
+            egui::Grid::new("diagnostic-status")
+                .num_columns(2)
+                .spacing([24.0, 10.0])
+                .show(ui, |ui| {
+                    for (label, value) in [
+                        ("Daemon", daemon_status),
+                        ("Local sharing", sharing_status),
+                        ("Peers", peer_status),
+                        ("Permissions & portals", permissions_status),
+                    ] {
+                        ui.label(
+                            RichText::new(label)
+                                .font(theme::semibold(13.0))
+                                .color(p.text_dim()),
+                        );
+                        ui.label(
+                            RichText::new(value)
+                                .font(theme::regular(13.0))
+                                .color(p.text()),
+                        );
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(format!(
+                    "Summary: {reachable} reachable · {active} enabled · {total} paired · {paused_count} paused"
+                ))
+                .font(theme::regular(12.0))
+                .color(p.text_dim()),
+            );
+            if let Some(err) = &self.connection_error {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(err)
+                        .font(theme::regular(12.0))
+                        .color(p.accent),
+                );
+            }
+            ui.add_space(12.0);
+            if widgets::pill(ui, "Copy redacted diagnostics", Some(theme::glyph::COPY), true, p)
+                .clicked()
+            {
+                let report = format!(
+                    "Hopscot Diagnostics (redacted)\nDaemon: {daemon_status}\nLocal sharing: {sharing_status}\nPeers: {peer_status} ({reachable}/{active}/{total}, paused={paused_count})\nPermissions: {permissions_status}\nListen port: {}\nCapture: {}\nEmulation: {}",
+                    self.listen_port, self.capture_enabled, self.emulation_enabled
+                );
+                ui.ctx().copy_text(report);
+                self.message = Some("Copied redacted diagnostics.".into());
             }
         });
     }
 
-    fn toast(&mut self, ctx: &egui::Context) {
-        let Some(message) = self.message.clone() else {
+    fn toast(&mut self, ctx: &egui::Context, now: Instant) {
+        match (&self.message, &self.toast_shown) {
+            (Some(msg), Some((shown_msg, _))) if msg == shown_msg => {}
+            (Some(msg), _) => {
+                self.toast_shown = Some((msg.clone(), now));
+            }
+            (None, _) => {
+                self.toast_shown = None;
+                return;
+            }
+        }
+        let Some((msg, shown_at)) = self.toast_shown.clone() else {
             return;
         };
-        egui::Area::new(egui::Id::unique("hopscot_notice"))
-            .anchor(Align2::RIGHT_BOTTOM, egui::vec2(-20.0, -20.0))
+        let age = now.saturating_duration_since(shown_at).as_secs_f32();
+        let hold = 3.6_f32;
+        let fade_out = 0.4_f32;
+        if age >= hold + fade_out {
+            self.message = None;
+            self.toast_shown = None;
+            return;
+        }
+        let reduced = theme::reduced_motion(ctx);
+        let enter = if reduced {
+            1.0
+        } else {
+            theme::ease_out((age / 0.25).clamp(0.0, 1.0))
+        };
+        let exit = 1.0 - ((age - hold) / fade_out).clamp(0.0, 1.0);
+        let t = if reduced { 1.0 } else { enter * exit };
+        if !reduced && (enter < 1.0 || age >= hold) {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f32((hold - age).max(0.05)));
+        }
+
+        let screen = ctx.content_rect();
+        let p = self.palette;
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::unique("hopscot_toast"))
+            .order(egui::Order::Tooltip)
+            .pivot(Align2::CENTER_BOTTOM)
+            .fixed_pos(egui::pos2(
+                screen.center().x,
+                screen.bottom() - 28.0 + 14.0 * (1.0 - t),
+            ))
             .show(ctx, |ui| {
-                Frame::new()
-                    .fill(self.palette.chrome())
-                    .stroke(Stroke::new(1.0, self.palette.glass(0.1)))
-                    .corner_radius(14)
-                    .inner_margin(12)
+                ui.set_opacity(t);
+                let resp = Frame::new()
+                    .fill(p.menu())
+                    .stroke(Stroke::new(1.0, p.glass(0.12)))
+                    .corner_radius(22)
+                    .inner_margin(Margin::symmetric(18, 11))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if p.light { 36 } else { 115 }),
+                    })
                     .show(ui, |ui| {
-                        ui.set_max_width(430.0);
-                        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            if ui.small_button("×").clicked() {
-                                self.message = None;
-                            }
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(message)
-                                        .font(theme::regular(12.0))
-                                        .color(self.palette.text()),
-                                )
-                                .wrap(),
-                            );
-                        });
-                    });
+                        ui.set_max_width(520.0);
+                        ui.label(
+                            RichText::new(&msg)
+                                .font(theme::regular(13.5))
+                                .color(p.text()),
+                        );
+                    })
+                    .response;
+                if resp.interact(egui::Sense::click()).clicked() {
+                    dismiss = true;
+                }
             });
+        if dismiss {
+            self.message = None;
+            self.toast_shown = None;
+        }
     }
 
     fn device_confirmation(&mut self, ctx: &egui::Context) {
@@ -1350,41 +2266,77 @@ impl HopscotApp {
         };
         let mut request = None;
         let modal = widgets::dialog("authorize-computer", self.palette).show(ctx, |ui| {
-            ui.set_max_width(525.0);
-            ui.heading("Trust a computer");
-            ui.label("Verify this fingerprint against the one displayed on the other computer before authorizing it.");
-            ui.add_space(8.0);
-            ui.label("Public key fingerprint");
+            let p = self.palette;
+            ui.set_max_width(500.0);
+            ui.label(
+                RichText::new("Verify computer fingerprint")
+                    .font(theme::bold(18.0))
+                    .color(p.text()),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Confirm this SHA-256 fingerprint matches the other computer before trusting it.")
+                    .font(theme::regular(12.5))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(12.0);
+            ui.label(
+                RichText::new("SHA-256")
+                    .font(theme::semibold(11.5))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(4.0);
             let input = match authorization {
                 Authorization::Manual(value) => {
                     ui.add(egui::TextEdit::singleline(value).desired_width(f32::INFINITY));
                     value.as_str()
                 }
                 Authorization::Incoming(value) => {
-                    widgets::fingerprint(ui, value, self.palette.text());
+                    widgets::fingerprint(ui, value, p.text());
                     value.as_str()
                 }
             };
             let fingerprint = normalized_fingerprint(input);
-            ui.label("Computer name");
-            ui.text_edit_singleline(&mut self.authorization_name);
-            if !input.trim().is_empty() && fingerprint.is_none() {
-                ui.label("Enter a 32-byte SHA-256 fingerprint with colons between the bytes.");
-            }
             ui.add_space(10.0);
+            ui.label(
+                RichText::new("Device name")
+                    .font(theme::semibold(11.5))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(4.0);
+            ui.add(egui::TextEdit::singleline(&mut self.authorization_name).desired_width(f32::INFINITY));
+            if !input.trim().is_empty() && fingerprint.is_none() {
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new("Enter a 32-byte SHA-256 fingerprint with colons between the bytes.")
+                        .font(theme::regular(11.5))
+                        .color(p.accent),
+                );
+            }
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    ui.close();
-                }
                 if let Some(fingerprint) = fingerprint {
                     let name = self.authorization_name.trim();
                     let already_trusted = self.authorized.iter().any(|entry| entry.0 == fingerprint);
                     if already_trusted {
-                        ui.label("This fingerprint is already trusted.");
-                    } else if ui.add_enabled(self.connected && !name.is_empty(), egui::Button::new("Trust fingerprint")).clicked() {
+                        ui.label(
+                            RichText::new("This fingerprint is already trusted.")
+                                .font(theme::regular(12.0))
+                                .color(p.text_dim()),
+                        );
+                    } else if ui
+                        .add_enabled_ui(self.connected && !name.is_empty(), |ui| {
+                            widgets::pill(ui, "Approve & Trust", None, true, p)
+                        })
+                        .inner
+                        .clicked()
+                    {
                         request = Some(FrontendRequest::AuthorizeKey(name.to_owned(), fingerprint));
                         ui.close();
                     }
+                }
+                if widgets::pill(ui, "Reject", None, false, p).clicked() {
+                    ui.close();
                 }
             });
         });
@@ -1399,6 +2351,10 @@ impl HopscotApp {
 }
 
 impl eframe::App for HopscotApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        Color32::TRANSPARENT.to_normalized_gamma_f32()
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let messages: Vec<_> = self.backend_rx.try_iter().collect();
@@ -1409,6 +2365,8 @@ impl eframe::App for HopscotApp {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 self.pairing_reply_by = None;
+                self.pending_host_regenerate = None;
+                self.pair_code = None;
                 if let Some(id) = self.pairing_id.take() {
                     self.request(FrontendRequest::CancelPairing { id });
                 }
@@ -1419,67 +2377,157 @@ impl eframe::App for HopscotApp {
                 ctx.request_repaint_after(remaining);
             }
         }
+        let raw_theme_t = theme::anim_linear(
+            &ctx,
+            "theme-mode",
+            if self.light_theme { 1.0 } else { 0.0 },
+            0.65,
+        );
+        let theme_t = theme::ease_in_out(raw_theme_t);
+        if (theme_t - self.last_theme_t).abs() > 0.001 {
+            self.last_theme_t = theme_t;
+            self.palette = theme::Palette::hopscot_mix(theme_t);
+            theme::install_style(&ctx, self.palette);
+        }
         let p = self.palette;
-        Frame::new().fill(p.bg()).show(ui, |ui| {
-            self.sidebar(ui);
-            self.topbar(ui);
-            let now = ctx.input(|i| i.time);
-            if self.shown_page != self.page {
-                self.shown_page = self.page;
-                self.page_changed_at = Some(now);
-            }
-            arrive::page(&ctx, self.page_changed_at.unwrap_or_default());
-            let t = self
-                .page_changed_at
-                .map_or(1.0, |start| theme::ease_out(((now - start) / 0.32) as f32));
-            if t < 1.0 {
-                ctx.request_repaint();
-            }
-            egui::CentralPanel::default()
-                .frame(
-                    Frame::new()
-                        .fill(p.bg())
-                        .inner_margin(Margin::symmetric(28, 24)),
-                )
-                .show(ui, |ui| {
-                    ui.multiply_opacity(0.15 + 0.85 * t);
-                    egui::ScrollArea::vertical()
-                        .id_salt(("product-page", self.page))
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add_space(18.0 * (1.0 - t));
-                            if !self.connected {
-                                ui.label(
-                                    RichText::new(
-                                        self.connection_error
-                                            .as_deref()
-                                            .unwrap_or("Connecting to Hopscot…"),
-                                    )
-                                    .font(theme::regular(12.0))
-                                    .color(p.text_faint()),
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        let window_radius = if maximized { 0 } else { 16 };
+        let window_stroke = if maximized {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, p.glass(0.10))
+        };
+        let now = Instant::now();
+        Frame::new()
+            .fill(p.bg())
+            .corner_radius(window_radius)
+            .stroke(window_stroke)
+            .show(ui, |ui| {
+                titlebar::drag_strip(ui, &ctx);
+                self.sidebar(ui);
+                if self.shown_page != self.page {
+                    self.shown_page = self.page;
+                    self.page_changed_at = Some(now);
+                }
+                arrive::page(&ctx, self.page_changed_at);
+                let t = self
+                    .page_changed_at
+                    .filter(|_| !theme::reduced_motion(&ctx))
+                    .map_or(1.0, |start| {
+                        theme::ease_out(
+                            (now.saturating_duration_since(start).as_secs_f32() / 0.32)
+                                .clamp(0.0, 1.0),
+                        )
+                    });
+                if t < 1.0 {
+                    ctx.request_repaint();
+                }
+                egui::CentralPanel::default()
+                    .frame(
+                        Frame::new()
+                            .fill(Color32::TRANSPARENT)
+                            .inner_margin(Margin::ZERO),
+                    )
+                    .show(ui, |ui| {
+                        ui.add_space(36.0);
+                        ui.multiply_opacity(0.15 + 0.85 * t);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("product-page", self.page))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                Frame::new().inner_margin(Margin::symmetric(28, 24)).show(
+                                    ui,
+                                    |ui| {
+                                        ui.add_space(18.0 * (1.0 - t));
+                                        if !self.connected {
+                                            ui.label(
+                                                RichText::new(
+                                                    self.connection_error
+                                                        .as_deref()
+                                                        .unwrap_or("Connecting to Hopscot…"),
+                                                )
+                                                .font(theme::regular(12.0))
+                                                .color(p.text_faint()),
+                                            );
+                                            ui.add_space(12.0);
+                                        }
+                                        match self.page {
+                                            Page::Workspace => self.workspace(ui),
+                                            Page::Pair => self.pair_page(ui),
+                                            Page::Devices => self.devices_page(ui),
+                                            Page::Settings => self.settings_page(ui),
+                                            Page::Diagnostics => self.diagnostics_page(ui),
+                                        }
+                                    },
                                 );
-                                ui.add_space(12.0);
-                            }
-                            match self.page {
-                                Page::Workspace => self.workspace(ui),
-                                Page::Devices => self.devices_page(ui),
-                                Page::Pair => self.pair_page(ui),
-                                Page::Settings => self.settings_page(ui),
-                                Page::Diagnostics => self.diagnostics_page(ui),
-                            }
-                        });
-                });
-        });
-        self.toast(&ctx);
+                            });
+                    });
+                titlebar::draw(ui, &ctx, p);
+            });
+        self.toast(&ctx, now);
         if self.device_confirmation.is_some() {
             self.device_confirmation(&ctx);
         } else {
             self.authorization_dialog(&ctx);
         }
-        if !self.connected {
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
     }
+}
+
+fn pair_card(
+    ui: &mut egui::Ui,
+    palette: theme::Palette,
+    key: &'static str,
+    index: usize,
+    note: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
+    const HEIGHT: f32 = 440.0;
+    const FOOTER: f32 = 50.0;
+    arrive::card(ui, palette, key, index, |ui| {
+        let (rect, _) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), HEIGHT),
+            egui::Sense::hover(),
+        );
+        let body_rect =
+            egui::Rect::from_min_max(rect.min, rect.right_bottom() - Vec2::new(0.0, FOOTER + 8.0));
+        let footer_rect =
+            egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - FOOTER), rect.max);
+        let mut contents = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt((key, "body"))
+                .max_rect(body_rect)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        contents.set_clip_rect(contents.clip_rect().intersect(body_rect));
+        egui::ScrollArea::vertical()
+            .id_salt(key)
+            .max_height(body_rect.height())
+            .auto_shrink([false, false])
+            .show(&mut contents, body);
+        let mut footer = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt((key, "footer"))
+                .max_rect(footer_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        footer.set_clip_rect(footer.clip_rect().intersect(footer_rect));
+        footer.painter().rect(
+            footer_rect,
+            12.0,
+            palette.inset(),
+            Stroke::new(1.0, palette.glass(0.08)),
+            egui::StrokeKind::Inside,
+        );
+        footer.add_space(14.0);
+        footer.add(
+            egui::Label::new(
+                RichText::new(note)
+                    .font(theme::regular(12.0))
+                    .color(palette.text_dim()),
+            )
+            .wrap(),
+        );
+    });
 }
 
 fn start_backend(
@@ -1488,20 +2536,30 @@ fn start_backend(
     ctx: egui::Context,
 ) {
     let failure_tx = event_tx.clone();
+    let failure_ctx = ctx.clone();
     if let Err(error) = thread::Builder::new()
         .name("hopscot-ipc".into())
         .spawn(move || {
+            let mut last_connection_error = None;
             loop {
                 let (mut reader, mut writer) = match lan_mouse_ipc::try_connect() {
                     Ok(connection) => connection,
                     Err(error) => {
-                        let _ = event_tx.send(BackendMessage::Offline(error.to_string()));
+                        let error = error.to_string();
+                        if last_connection_error.as_ref() != Some(&error) {
+                            last_connection_error = Some(error.clone());
+                            if event_tx.send(BackendMessage::Offline(error)).is_err() {
+                                return;
+                            }
+                            ctx.request_repaint();
+                        }
                         match request_rx.recv_timeout(Duration::from_secs(2)) {
                             Ok(_) | Err(RecvTimeoutError::Timeout) => continue,
                             Err(RecvTimeoutError::Disconnected) => return,
                         }
                     }
                 };
+                last_connection_error = None;
                 if event_tx.send(BackendMessage::Connected).is_err() {
                     return;
                 }
@@ -1556,6 +2614,7 @@ fn start_backend(
         let _ = failure_tx.send(BackendMessage::Offline(format!(
             "Could not start Hopscot IPC worker: {error}"
         )));
+        failure_ctx.request_repaint();
     }
 }
 
@@ -1634,6 +2693,13 @@ mod tests {
     }
 }
 
+fn local_lan_ip() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let addr = socket.local_addr().ok()?.ip();
+    (!addr.is_loopback()).then_some(addr)
+}
+
 fn position_name(index: usize) -> &'static str {
     ["Left", "Right", "Top", "Bottom"]
         .get(index)
@@ -1653,7 +2719,10 @@ fn position_index(position: Position) -> usize {
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_app_id("io.github.revanthlol.Hopscot")
             .with_title("Hopscot")
+            .with_decorations(false)
+            .with_transparent(true)
             .with_inner_size([1180.0, 760.0])
             .with_maximized(true)
             .with_min_inner_size([860.0, 600.0])
@@ -1661,7 +2730,7 @@ fn main() -> eframe::Result {
         ..Default::default()
     };
     eframe::run_native(
-        "Hopscot",
+        "io.github.revanthlol.Hopscot",
         options,
         Box::new(|cc| Ok(Box::new(HopscotApp::new(cc)))),
     )

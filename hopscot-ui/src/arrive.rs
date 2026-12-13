@@ -3,19 +3,29 @@
 use std::{collections::HashMap, hash::Hash};
 
 use egui::{Id, Rect, Shape, Ui, emath::TSTransform, vec2};
+use hopscot_ui::theme;
 
 const FADE: f64 = 0.86;
 const STEP: f64 = 0.07;
 const MOTION: f64 = 0.65;
 const MAX_SEQ: usize = 14;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Shown {
-    page: f64,
-    sections: HashMap<Id, f64>,
+    page: Option<std::time::Instant>,
+    sections: HashMap<Id, std::time::Instant>,
 }
 
-pub(crate) fn page(ctx: &egui::Context, changed: f64) {
+impl Default for Shown {
+    fn default() -> Self {
+        Self {
+            page: None,
+            sections: HashMap::new(),
+        }
+    }
+}
+
+pub(crate) fn page(ctx: &egui::Context, changed: Option<std::time::Instant>) {
     ctx.data_mut(|data| {
         let shown = data.get_temp_mut_or_default::<Shown>(Id::unique("arrive-shown"));
         if shown.page != changed {
@@ -25,36 +35,45 @@ pub(crate) fn page(ctx: &egui::Context, changed: f64) {
     });
 }
 
-pub(crate) fn group(ui: &Ui, key: impl Hash + std::fmt::Debug) -> Option<f64> {
+pub(crate) fn restart_sections(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.get_temp_mut_or_default::<Shown>(Id::unique("arrive-shown"))
+            .sections
+            .clear()
+    });
+}
+
+pub(crate) fn group(ui: &Ui, key: impl Hash + std::fmt::Debug) -> Option<std::time::Instant> {
     let top = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width().max(1.0), 24.0));
     let id = Id::unique(("arrive-section", key));
     let visible = ui.is_rect_visible(top);
-    let now = ui.input(|i| i.time);
+    let now = std::time::Instant::now();
     ui.ctx().data_mut(|data| {
         let shown = data.get_temp_mut_or_default::<Shown>(Id::unique("arrive-shown"));
         if visible {
             Some(*shown.sections.entry(id).or_insert(now))
         } else {
-            shown.sections.get(&id).copied()
+            shown.sections.remove(&id);
+            None
         }
     })
 }
 
-fn progress(since: f64, seq: usize, now: f64) -> f32 {
+fn progress(elapsed: f64, seq: usize) -> f32 {
     let delay = seq.min(MAX_SEQ) as f64 * STEP * MOTION;
-    ((now - since - delay) / (FADE * MOTION)).clamp(0.0, 1.0) as f32
+    ((elapsed - delay) / (FADE * MOTION)).clamp(0.0, 1.0) as f32
 }
 
 pub(crate) fn item<R>(
     ui: &mut Ui,
-    since: Option<f64>,
+    since: Option<std::time::Instant>,
     index: usize,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let Some(since) = since else {
+    let Some(since) = since.filter(|_| !theme::reduced_motion(ui.ctx())) else {
         return add(ui);
     };
-    let progress = progress(since, index, ui.input(|i| i.time));
+    let progress = progress(since.elapsed().as_secs_f64(), index);
     if progress >= 1.0 {
         return add(ui);
     }
@@ -102,9 +121,9 @@ mod tests {
     #[test]
     fn items_cascade_and_settle() {
         let step = STEP * MOTION;
-        assert!(progress(0.0, 0, step) > 0.0);
-        assert_eq!(progress(0.0, 1, step), 0.0);
-        assert_eq!(progress(0.0, 0, FADE * MOTION), 1.0);
-        assert_eq!(progress(0.0, 20, 0.8), progress(0.0, MAX_SEQ, 0.8));
+        assert!(progress(step, 0) > 0.0);
+        assert_eq!(progress(step, 1), 0.0);
+        assert_eq!(progress(FADE * MOTION, 0), 1.0);
+        assert_eq!(progress(0.8, 20), progress(0.8, MAX_SEQ));
     }
 }
