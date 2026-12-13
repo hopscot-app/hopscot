@@ -1,5 +1,5 @@
 use crate::Edge;
-use crate::crossing_effect::{Aperture, DURATION, reference_scale, select_display};
+use crate::crossing_effect::{Aperture, CrossingEffect, reference_scale, select_display};
 use std::{
     ffi::c_void,
     sync::OnceLock,
@@ -102,7 +102,7 @@ fn animate(
             Default::default(),
         )
     };
-    let aperture = Aperture {
+    let Some(effect) = CrossingEffect::selected(Aperture {
         display,
         point,
         edge,
@@ -110,8 +110,10 @@ fn animate(
         reduced_motion: !motion.as_bool(),
         dark: true,
         scale: reference_scale(display, dpi.max(96) as f32 / 96.0),
+    }) else {
+        return Ok(());
     };
-    let (left, top, right, bottom) = aperture.bounds();
+    let (left, top, right, bottom) = effect.bounds();
     let size = SIZE {
         cx: right - left,
         cy: bottom - top,
@@ -132,10 +134,10 @@ fn animate(
     let mut shown = false;
     while generation == GENERATION.load(Ordering::Relaxed) {
         let seconds = started.elapsed().as_secs_f32();
-        if seconds >= DURATION {
+        if seconds >= effect.duration() {
             break;
         }
-        aperture.paint(surface.pixels(), seconds);
+        effect.paint(surface.pixels(), seconds);
         unsafe {
             UpdateLayeredWindow(
                 hwnd.0,

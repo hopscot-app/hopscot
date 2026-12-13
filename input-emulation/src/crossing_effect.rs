@@ -188,6 +188,97 @@ impl Aperture {
     }
 }
 
+// Glow's reference departure profile is from core/effects.py at the pinned Beamer revision.
+// Its ten equally weighted bands add up to the inward falloff.
+pub(crate) struct CrossingEffect {
+    aperture: Aperture,
+    glow: bool,
+}
+
+impl CrossingEffect {
+    pub fn selected(aperture: Aperture) -> Option<Self> {
+        let glow = std::env::var_os("HOPSCOT_CROSSING_EFFECT").is_some_and(|v| v == "glow");
+        // Beamer's Glow has no edge arrival animation.
+        if glow && !aperture.departing {
+            return None;
+        }
+        Some(Self { aperture, glow })
+    }
+
+    pub fn duration(&self) -> f32 {
+        if self.glow { GLOW_DURATION } else { DURATION }
+    }
+
+    pub fn bounds(&self) -> (i32, i32, i32, i32) {
+        if !self.glow {
+            return self.aperture.bounds();
+        }
+        let d = self.aperture.display;
+        let depth = (36.0 * self.aperture.scale).ceil() as i32;
+        match self.aperture.edge {
+            Edge::Left => (d.left, d.top, (d.left + depth).min(d.right), d.bottom),
+            Edge::Right => ((d.right - depth).max(d.left), d.top, d.right, d.bottom),
+            Edge::Top => (d.left, d.top, d.right, (d.top + depth).min(d.bottom)),
+            Edge::Bottom => (d.left, (d.bottom - depth).max(d.top), d.right, d.bottom),
+        }
+    }
+
+    pub fn paint(&self, pixels: &mut [u32], elapsed: f32) {
+        if !self.glow {
+            self.aperture.paint(pixels, elapsed);
+            return;
+        }
+        let (left, top, right, bottom) = self.bounds();
+        let width = (right - left) as usize;
+        let height = (bottom - top) as usize;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let flash = (1.0 - elapsed / GLOW_DURATION).clamp(0.0, 1.0);
+        let depth = self.aperture.scale
+            * 36.0
+            * if self.aperture.reduced_motion {
+                1.0
+            } else {
+                0.35 + 0.65 * flash
+            };
+        let pixel = |offset: usize| {
+            let coverage = (1..=10)
+                .map(|band| (depth * band as f32 / 10.0 - offset as f32).clamp(0.0, 1.0))
+                .sum::<f32>();
+            let alpha = flash * coverage / 10.0;
+            let [r, g, b] = SIGNAL.map(|c| (c * alpha).round() as u32);
+            ((alpha * 255.0).round() as u32) << 24 | r << 16 | g << 8 | b
+        };
+        match self.aperture.edge {
+            Edge::Left | Edge::Right => {
+                let (first, rem) = pixels.split_at_mut(width);
+                for (x, p) in first.iter_mut().enumerate() {
+                    *p = pixel(if matches!(self.aperture.edge, Edge::Left) {
+                        x
+                    } else {
+                        width - 1 - x
+                    });
+                }
+                for row in rem.chunks_exact_mut(width) {
+                    row.copy_from_slice(first);
+                }
+            }
+            Edge::Top | Edge::Bottom => {
+                for (y, row) in pixels.chunks_exact_mut(width).enumerate() {
+                    row.fill(pixel(if matches!(self.aperture.edge, Edge::Top) {
+                        y
+                    } else {
+                        height - 1 - y
+                    }));
+                }
+            }
+        }
+    }
+}
+
+const GLOW_DURATION: f32 = 0.18;
+
 pub(crate) fn select_display(
     monitors: &[Monitor],
     edge: Edge,
@@ -222,6 +313,35 @@ pub(crate) fn select_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glow_starts_on_the_selected_wall_and_fades_out() {
+        let effect = CrossingEffect {
+            aperture: Aperture {
+                display: Monitor {
+                    left: -400,
+                    top: 0,
+                    right: 0,
+                    bottom: 300,
+                },
+                point: (-1, 150),
+                edge: Edge::Right,
+                departing: true,
+                reduced_motion: false,
+                dark: true,
+                scale: 1.0,
+            },
+            glow: true,
+        };
+        assert_eq!(effect.bounds(), (-36, 0, 0, 300));
+        let mut pixels = vec![0; 36 * 300];
+        effect.paint(&mut pixels, 0.0);
+        assert_eq!(pixels[35], 0xff5fd4f4);
+        assert!(pixels[0] < pixels[35]);
+        assert_eq!(&pixels[..36], &pixels[36..72]);
+        effect.paint(&mut pixels, effect.duration());
+        assert!(pixels.iter().all(|&pixel| pixel == 0));
+    }
 
     #[test]
     fn aperture_opens_on_departure_and_closes_on_arrival() {

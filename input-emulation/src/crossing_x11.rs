@@ -1,7 +1,7 @@
 // XWayland uses the same input-transparent X11 surface as the native X11 session.
 use crate::{
     Edge,
-    crossing_effect::{Aperture, DURATION, reference_scale, select_display},
+    crossing_effect::{Aperture, CrossingEffect, reference_scale, select_display},
 };
 use input_event::screen_edge::Monitor;
 use std::{
@@ -117,7 +117,7 @@ fn animate(
         return Ok(());
     };
     let reduced_motion = std::env::var_os("HOPSCOT_REDUCED_MOTION").is_some_and(|v| v == "1");
-    let aperture = Aperture {
+    let Some(effect) = CrossingEffect::selected(Aperture {
         display,
         point,
         edge,
@@ -125,8 +125,10 @@ fn animate(
         reduced_motion,
         dark: true,
         scale: reference_scale(display, 1.0),
+    }) else {
+        return Ok(());
     };
-    let (left, top, right, bottom) = aperture.bounds();
+    let (left, top, right, bottom) = effect.bounds();
     let width = u16::try_from(right - left)?;
     let height = u16::try_from(bottom - top)?;
     if width == 0 || height == 0 {
@@ -179,10 +181,10 @@ fn animate(
     let mut shown = false;
     while GENERATION.load(Ordering::Relaxed) == generation {
         let seconds = started.elapsed().as_secs_f32();
-        if seconds >= DURATION {
+        if seconds >= effect.duration() {
             break;
         }
-        aperture.paint(&mut pixels, seconds);
+        effect.paint(&mut pixels, seconds);
         bytes.clear();
         bytes.extend(pixels.iter().flat_map(|pixel| {
             if little_endian {
