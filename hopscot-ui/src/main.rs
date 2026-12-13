@@ -4,6 +4,7 @@ mod arrangement;
 mod arrive;
 mod clipboard_fixture;
 mod design;
+mod file_transfer;
 mod titlebar;
 mod tray_preview;
 
@@ -25,7 +26,7 @@ use eframe::egui::{
 use hopscot_ui::{brand, theme, widgets};
 use lan_mouse_ipc::{
     ClientConfig, ClientHandle, ClientState, FrontendCapabilities, FrontendEvent, FrontendRequest,
-    Position, Status,
+    Position, Status, TransferCommand,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
@@ -124,6 +125,7 @@ struct HopscotApp {
     clipboard_status: Option<clipboard_fixture::ClipboardState>,
     clipboard_error: Option<String>,
     clipboard_polled_at: Option<Instant>,
+    file_transfer: file_transfer::FileTransferUi,
     last_theme_t: f32,
     sidebar_collapsed: bool,
     multi_monitor_preview: bool,
@@ -190,6 +192,7 @@ impl HopscotApp {
             clipboard_status: None,
             clipboard_error: None,
             clipboard_polled_at: None,
+            file_transfer: file_transfer::FileTransferUi::default(),
             last_theme_t: 0.0,
             sidebar_collapsed: false,
             multi_monitor_preview: false,
@@ -220,6 +223,7 @@ impl HopscotApp {
                 self.clipboard_status = None;
                 self.clipboard_error = None;
                 self.clipboard_polled_at = None;
+                self.file_transfer.reset_live_state();
                 self.paused_outgoing.clear();
                 self.outgoing_pause_started = None;
                 self.crossing = None;
@@ -241,6 +245,7 @@ impl HopscotApp {
                 self.clipboard_status = None;
                 self.clipboard_error = None;
                 self.clipboard_polled_at = None;
+                self.file_transfer.reset_live_state();
                 self.paused_outgoing.clear();
                 self.outgoing_pause_started = None;
                 self.crossing = None;
@@ -260,12 +265,23 @@ impl HopscotApp {
 
     fn handle_event(&mut self, event: FrontendEvent, ctx: &egui::Context) {
         match event {
-            FrontendEvent::FileTransfer(_) | FrontendEvent::TransferUpdated { .. } => {}
+            FrontendEvent::FileTransfer(result) => {
+                self.file_transfer.handle_command_result(result);
+            }
+            FrontendEvent::TransferUpdated {
+                receiver,
+                transfers,
+            } => {
+                self.file_transfer.apply_update(receiver, transfers);
+            }
             FrontendEvent::Capabilities(capabilities) => {
                 self.capabilities = capabilities;
                 if capabilities.clipboard_sync {
                     self.request(FrontendRequest::GetClipboardStatus);
                     self.clipboard_polled_at = Some(Instant::now());
+                }
+                if capabilities.file_transfer {
+                    self.request(FrontendRequest::GetTransferState);
                 }
             }
             FrontendEvent::ClipboardStatus(result) => match result {
@@ -593,6 +609,7 @@ impl HopscotApp {
                 .color(palette.text_faint()),
         );
         ui.add_space(16.0);
+        self.incoming_offer_banner(ui);
 
         let total = self.devices.len();
         let active = self
@@ -1012,6 +1029,118 @@ impl HopscotApp {
         }
     }
 
+    fn peer_addr(device: &Device) -> Option<SocketAddr> {
+        device
+            .state
+            .active_addr
+            .or_else(|| {
+                device
+                    .config
+                    .fix_ips
+                    .first()
+                    .map(|ip| SocketAddr::new(*ip, device.config.port))
+            })
+            .or_else(|| {
+                device
+                    .state
+                    .ips
+                    .iter()
+                    .next()
+                    .map(|ip| SocketAddr::new(*ip, device.config.port))
+            })
+    }
+
+    fn incoming_offer_banner(&mut self, ui: &mut egui::Ui) {
+        if !self.capabilities.file_transfer {
+            return;
+        }
+        let offers: Vec<(String, String, String)> = self
+            .file_transfer
+            .incoming_offers()
+            .into_iter()
+            .map(|offer| {
+                (
+                    offer.id.clone(),
+                    file_transfer::peer_label(&offer.peer, &self.authorized),
+                    file_transfer::transfer_summary(offer),
+                )
+            })
+            .collect();
+        if offers.is_empty() {
+            return;
+        }
+        let p = self.palette;
+        let mut action: Option<(bool, String)> = None;
+        let mut view_clicked = false;
+        Frame::new()
+            .fill(p.inset())
+            .corner_radius(14)
+            .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.35)))
+            .inner_margin(Margin::same(14))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(
+                    RichText::new("INCOMING FILE OFFER")
+                        .font(theme::semibold(10.5))
+                        .color(p.accent),
+                );
+                for (idx, (id, peer, summary)) in offers.into_iter().enumerate() {
+                    if idx > 0 {
+                        widgets::separator(ui, p);
+                    } else {
+                        ui.add_space(6.0);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("{peer} · {summary}"))
+                                .font(theme::regular(12.5))
+                                .color(p.text()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui
+                                .add_enabled_ui(self.connected, |ui| {
+                                    widgets::pill(ui, "Decline", Some(theme::glyph::X), false, p)
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                action = Some((false, id.clone()));
+                            }
+                            if ui
+                                .add_enabled_ui(self.connected, |ui| {
+                                    widgets::pill(ui, "Accept", Some(theme::glyph::CHECK), true, p)
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                action = Some((true, id.clone()));
+                            }
+                            if widgets::pill(ui, "View", None, false, p).clicked() {
+                                view_clicked = true;
+                            }
+                        });
+                    });
+                }
+            });
+        ui.add_space(14.0);
+        if view_clicked {
+            if self.selected.is_none()
+                && let Some(&first) = self.devices.keys().next()
+            {
+                self.select_device(first);
+            }
+            self.page = Page::Devices;
+        }
+        if let Some((accept, id)) = action {
+            let cmd = if accept {
+                TransferCommand::Accept { id }
+            } else {
+                TransferCommand::Decline { id }
+            };
+            self.request(FrontendRequest::FileTransfer(cmd));
+        }
+    }
+
     fn devices_page(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         ui.horizontal(|ui| {
@@ -1035,6 +1164,7 @@ impl HopscotApp {
             });
         });
         ui.add_space(16.0);
+        self.incoming_offer_banner(ui);
         if self.devices.is_empty() {
             arrive::card(ui, p, "devices-empty", 0, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -1089,24 +1219,7 @@ impl HopscotApp {
         };
         let active = device.state.active;
         let alive = device.state.alive;
-        let peer_addr = device
-            .state
-            .active_addr
-            .or_else(|| {
-                device
-                    .config
-                    .fix_ips
-                    .first()
-                    .map(|ip| SocketAddr::new(*ip, device.config.port))
-            })
-            .or_else(|| {
-                device
-                    .state
-                    .ips
-                    .iter()
-                    .next()
-                    .map(|ip| SocketAddr::new(*ip, device.config.port))
-            });
+        let peer_addr = Self::peer_addr(device);
         let saved = device.config.clone();
         arrive::card(ui, p, "device-details", 0, |ui| {
             let name = saved.hostname.as_deref().unwrap_or("Device settings");
@@ -1213,6 +1326,21 @@ impl HopscotApp {
                 }
             } else {
                 self.clipboard.show(ui, handle, alive, active, p);
+            }
+            ui.add_space(14.0);
+            if let Some(cmd) = self.file_transfer.show(
+                ui,
+                file_transfer::FileTransferTarget {
+                    handle,
+                    peer_addr,
+                    authorized: &self.authorized,
+                    listen_port: self.listen_port,
+                    connected: self.connected,
+                    capable: self.capabilities.file_transfer,
+                },
+                p,
+            ) {
+                self.request(FrontendRequest::FileTransfer(cmd));
             }
             ui.add_space(14.0);
             ui.horizontal(|ui| {
@@ -2044,7 +2172,14 @@ impl HopscotApp {
         let mut tray_action = None;
         arrive::card(ui, p, "settings-tray-mock", 4, |ui| {
             ui.set_min_width(ui.available_width());
-            tray_action = tray_preview::show(ui, self.connected, paused, active_peers, p);
+            tray_action = tray_preview::show(
+                ui,
+                self.connected,
+                paused,
+                active_peers,
+                self.capabilities.file_transfer,
+                p,
+            );
         });
         match tray_action {
             Some(tray_preview::TrayAction::TogglePause) => {
@@ -2067,6 +2202,23 @@ impl HopscotApp {
                         self.request(FrontendRequest::Activate(handle, false));
                     }
                 }
+            }
+            Some(tray_preview::TrayAction::SendFile) => {
+                if self.selected.is_none() {
+                    let eligible = self
+                        .devices
+                        .iter()
+                        .find(|(_, device)| {
+                            Self::peer_addr(device)
+                                .is_some_and(|addr| addr.is_ipv4() && addr.port() != 0)
+                        })
+                        .or_else(|| self.devices.iter().next())
+                        .map(|(&handle, _)| handle);
+                    if let Some(handle) = eligible {
+                        self.select_device(handle);
+                    }
+                }
+                self.page = Page::Devices;
             }
             Some(tray_preview::TrayAction::OpenHopscot) => {
                 self.page = Page::Workspace;
@@ -2092,6 +2244,7 @@ impl HopscotApp {
                 .color(p.text_faint()),
         );
         ui.add_space(16.0);
+        self.incoming_offer_banner(ui);
 
         let total = self.devices.len();
         let active = self.devices.values().filter(|d| d.state.active).count();
@@ -2436,6 +2589,18 @@ impl eframe::App for HopscotApp {
         let messages: Vec<_> = self.backend_rx.try_iter().collect();
         for message in messages {
             self.handle_message(message, &ctx);
+        }
+        if self.capabilities.file_transfer {
+            let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+            if !dropped.is_empty() {
+                let added = self.file_transfer.add_dropped_files(&dropped);
+                if added > 0 && self.page != Page::Devices {
+                    self.message = Some(format!(
+                        "Staged {added} dropped {} in File Transfer.",
+                        if added == 1 { "path" } else { "paths" }
+                    ));
+                }
+            }
         }
         if let Some(deadline) = self.pairing_reply_by {
             let remaining = deadline.saturating_duration_since(Instant::now());

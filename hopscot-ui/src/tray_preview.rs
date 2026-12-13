@@ -5,6 +5,7 @@ use hopscot_ui::{theme, widgets};
 
 pub enum TrayAction {
     TogglePause,
+    SendFile,
     OpenHopscot,
     Quit,
 }
@@ -14,6 +15,7 @@ pub fn show(
     connected: bool,
     paused: bool,
     active_peers: usize,
+    file_transfer_capable: bool,
     palette: theme::Palette,
 ) -> Option<TrayAction> {
     let mut action = None;
@@ -24,7 +26,7 @@ pub fn show(
     );
     ui.add_space(4.0);
     ui.label(
-        RichText::new("Preview of tray actions without wiring window close/daemon lifecycle yet. Send File is omitted until the backend exists.")
+        RichText::new("Preview of tray actions without wiring window close/daemon lifecycle yet.")
             .font(theme::regular(12.0))
             .color(palette.text_dim()),
     );
@@ -77,6 +79,23 @@ pub fn show(
             {
                 action = Some(TrayAction::TogglePause);
             }
+            let send_enabled = send_file_enabled(connected, file_transfer_capable);
+            if ui
+                .add_enabled_ui(send_enabled, |ui| {
+                    widgets::sidebar_item(
+                        ui,
+                        "Send file…",
+                        theme::glyph::CHEVRON_RIGHT,
+                        false,
+                        0.0,
+                        palette,
+                    )
+                })
+                .inner
+                .clicked()
+            {
+                action = Some(TrayAction::SendFile);
+            }
             if widgets::sidebar_item(ui, "Open Hopscot", theme::glyph::MONITOR, false, 0.0, palette)
                 .clicked()
             {
@@ -91,4 +110,21 @@ pub fn show(
         });
 
     action
+}
+
+pub fn send_file_enabled(connected: bool, file_transfer_capable: bool) -> bool {
+    connected && file_transfer_capable
+}
+
+#[cfg(test)]
+mod tests {
+    use super::send_file_enabled;
+
+    #[test]
+    fn send_file_requires_connection_and_capability() {
+        assert!(!send_file_enabled(false, false));
+        assert!(!send_file_enabled(false, true));
+        assert!(!send_file_enabled(true, false));
+        assert!(send_file_enabled(true, true));
+    }
 }
