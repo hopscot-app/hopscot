@@ -9,6 +9,7 @@ mod design_sync;
 mod dns;
 mod emulation;
 pub mod emulation_test;
+mod file_transfer;
 mod listen;
 pub mod service;
 
