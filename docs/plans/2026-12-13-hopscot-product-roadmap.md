@@ -124,3 +124,20 @@ does not establish a same-machine memory advantage over Hopscot’s current
 103.7 MiB Windows working set or 73.8 MiB Linux PSS. We need the matched
 measurement before attributing any observed gap to a renderer or toolkit.
 [Upstream benchmark description](https://github.com/grapedjuice/ytm-rs#why-ytm-rs)
+
+## Remaining effect catalog
+
+Track each crossing style independently at the pinned Beamer revision:
+
+- [ ] Two Portals, Knock-out Burst, Bubble, Pipe Pop
+- [ ] Skin, Film, Rupture
+- [ ] Flint, Filings, Discharge
+- [ ] Rule, Gauge, Rangefinder
+- [ ] Crease, Pleat, Concertina
+- [ ] Thread, Weave, Jacquard
+- [ ] Swirl Gate, Rocket Spark, Rocket Wash, Rocket Blast
+- [ ] Ink Splat, Lightning Hop, Slingshot, Trapdoor, Charge Orb
+- [ ] Circuit Run, Shadow Handoff, Dissolve
+
+Ring is a switch arrival effect. Home Fold and Key Imprint are shortcut effects.
+They each need their own trigger and acceptance checks.
