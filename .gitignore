@@ -1,4 +1,5 @@
 /target
+/hopscot-ui/target/
 /target-windows/
 /target-windows-msvc/
 /dist/

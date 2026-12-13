@@ -11,8 +11,8 @@ use crate::{
 };
 use futures::StreamExt;
 use lan_mouse_ipc::{
-    AsyncFrontendListener, ClientHandle, FrontendEvent, FrontendRequest, IpcError,
-    IpcListenerCreationError, Position, Status,
+    AsyncFrontendListener, ClientConfig, ClientHandle, ClientState, FrontendCapabilities,
+    FrontendEvent, FrontendRequest, IpcError, IpcListenerCreationError, Position, Status,
 };
 use local_channel::mpsc::{Receiver, Sender, channel};
 use log;
@@ -196,7 +196,7 @@ impl Service {
 
         loop {
             tokio::select! {
-                request = self.frontend_listener.next() => self.handle_frontend_request(request),
+                request = self.frontend_listener.next() => self.handle_frontend_request(request).await,
                 _ = self.frontend_event_pending.notified() => self.handle_frontend_pending().await,
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
@@ -229,12 +229,37 @@ impl Service {
         Ok(())
     }
 
-    fn handle_frontend_request(&mut self, request: Option<Result<FrontendRequest, IpcError>>) {
-        let request = match request.expect("frontend listener closed") {
+    async fn handle_frontend_request(
+        &mut self,
+        request: Option<Result<(Option<u64>, FrontendRequest), IpcError>>,
+    ) {
+        let (client, request) = match request.expect("frontend listener closed") {
             Ok(r) => r,
             Err(e) => return log::error!("error receiving request: {e}"),
         };
         match request {
+            FrontendRequest::GetCapabilities => {
+                if let Some(client) = client {
+                    self.frontend_listener
+                        .reply(
+                            client,
+                            FrontendEvent::Capabilities(FrontendCapabilities {
+                                alignment_offsets: true,
+                                pairing_codes: true,
+                                manual_peers: true,
+                            }),
+                        )
+                        .await;
+                }
+            }
+            FrontendRequest::AddManualPeer { host, port } => {
+                if let Some(client) = client {
+                    let result = self.add_manual_peer(&host, port);
+                    self.frontend_listener
+                        .reply(client, FrontendEvent::ManualPeerAdded(result))
+                        .await;
+                }
+            }
             FrontendRequest::HostPairing { id, port } => {
                 self.start_pairing(id, PairingRequest::Host(port))
             }
@@ -437,6 +462,61 @@ impl Service {
             }
         }
         Ok(peer.address)
+    }
+
+    fn add_manual_peer(
+        &mut self,
+        host: &str,
+        port: u16,
+    ) -> Result<(ClientHandle, ClientConfig, ClientState), String> {
+        let host = host.trim();
+        let ip = host.parse::<IpAddr>().ok();
+        if port == 0 || (ip.is_none() && !valid_peer_hostname(host)) {
+            return Err("Enter a hostname or IP address and a port from 1 to 65535.".into());
+        }
+        let mut clients = self.client_configs();
+        if clients.iter().any(|client| {
+            client.port == port
+                && (client.hostname.as_deref().is_some_and(|name| {
+                    name.trim_end_matches('.')
+                        .eq_ignore_ascii_case(host.trim_end_matches('.'))
+                        || ip.is_some_and(|ip| name.parse::<IpAddr>() == Ok(ip))
+                }) || ip.is_some_and(|ip| client.ips.contains(&ip)))
+        }) {
+            return Err("A device already uses this address and port.".into());
+        }
+        let edge = [
+            Position::Right,
+            Position::Left,
+            Position::Top,
+            Position::Bottom,
+        ]
+        .into_iter()
+        .find(|edge| clients.iter().all(|client| client.pos != *edge))
+        .ok_or("All four screen edges already have a device.")?;
+        let client = ConfigClient {
+            hostname: Some(ip.map_or_else(|| host.to_owned(), |ip| ip.to_string())),
+            ips: ip.into_iter().collect(),
+            port,
+            pos: edge,
+            offset: 0.0,
+            active: false,
+            enter_hook: None,
+            leave_hook: None,
+        };
+        clients.push(client.clone());
+        let keys = self.authorized_keys.read().expect("lock").clone();
+        self.config
+            .save_pairing(clients, keys, self.config.crossing_sync())
+            .map_err(|error| format!("Could not save the device: {error}"))?;
+        let handle = self.client_manager.add_with_config(client);
+        let (config, state) = self.client_manager.get_state(handle).expect("new client");
+        self.notify_frontend(FrontendEvent::Created(
+            handle,
+            config.clone(),
+            state.clone(),
+        ));
+        Ok((handle, config, state))
     }
 
     fn client_configs(&self) -> Vec<ConfigClient> {
@@ -1077,4 +1157,18 @@ fn emulation_edge(pos: Position) -> input_emulation::Edge {
         Position::Top => input_emulation::Edge::Top,
         Position::Bottom => input_emulation::Edge::Bottom,
     }
+}
+
+fn valid_peer_hostname(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.len() <= 253
+        && host.split('.').all(|part| {
+            !part.is_empty()
+                && part.len() <= 63
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
 }

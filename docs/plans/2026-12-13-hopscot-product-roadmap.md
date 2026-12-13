@@ -54,7 +54,7 @@ Keep one active cursor handoff, with the existing emergency release chord.
 
 ### 3. Reduce runtime cost and build a lightweight tray
 
-- [ ] Reproduce the initial local performance report in `hopscot-notes/performance-report-2026-12-13.md`
+- [ ] Reproduce the [initial performance report](../testing/performance-2026-12-13.md)
   from clean release builds. Benchmark daemon alone, tray alone, tray with main
   window, minimized and closed, startup, repeated crossings, pairing and long
   idle. Record PSS and RSS on Linux, private commit and working set on Windows,

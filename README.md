@@ -2,26 +2,18 @@
 
 Cross-platform software KVM for KDE Plasma and Windows, based on lan-mouse.
 
-## Home-test candidate
+## Desktop development
 
-The `input-test-2026-12-07` branch prepares Linux/KDE and Windows console builds
-for real mouse-and-keyboard tests. It combines the prepared PR #515 portal-token,
-PR #516 Windows input-refusal and PR #533 outgoing peer-verification changes as
-a test candidate; these changes have not been promoted to `main` on the strength
-of a build alone. Hardware validation is pending.
+Use `hopscot-dev` for the current Linux and Windows development baseline.
+The CLI and daemon live in the root Rust workspace. The native product GUI
+has its own manifest in `hopscot-ui/`.
 
-- [Setup guide (prebuilt binaries, new Wi-Fi pairing & direct LAN cable)](docs/SETUP.md)
-- [Beamer-inspired UX & protocol roadmap](docs/plans/2026-12-10-beamer-ux-roadmap.md)
-- [Feature implementation plan](docs/plans/2026-12-07-hopscot-roadmap.md)
-- [Windows Antigravity build prompt](docs/testing/ANTIGRAVITY-WINDOWS.md)
-- [Pairing and home-test checklist](docs/testing/home-test.md)
-
-`hopscot cli fingerprint` prints this device's public fingerprint for manual
-pairing. Authorize verified fingerprints on both peers. Windows currently uses
-the console interface; clipboard, file transfer and Android are not implemented
-by this candidate. Build scripts are `scripts/build-windows.ps1` and
-`scripts/install-linux.sh`; the latter installs a built KDE release for the
-current user without autostart or replacing configuration.
+- [Product roadmap](docs/plans/2026-12-13-hopscot-product-roadmap.md)
+- [Build and setup](docs/SETUP.md)
+- [GUI brief and Antigravity handoff](docs/ui/ANTIGRAVITY-HANDOFF.md)
+- [Device pairing](docs/testing/code-pairing.md)
+- [Hardware validation](docs/testing/hardware-2026-12-13.md)
+- [Performance measurements](docs/testing/performance-2026-12-13.md)
 
 The badges below describe the upstream project.
 

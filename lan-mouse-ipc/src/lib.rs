@@ -58,6 +58,8 @@ pub enum IpcError {
 
 pub const DEFAULT_PORT: u16 = 4242;
 pub const DEFAULT_PAIRING_PORT: u16 = 4243;
+pub const PAIRING_CODE_LIFETIME_SECS: u64 = 120;
+pub const PAIRING_ATTEMPT_TIMEOUT_SECS: u64 = 8;
 
 pub fn pairing_request_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -151,6 +153,7 @@ pub struct ClientConfig {
     /// position of a client on screen
     pub pos: Position,
     /// Signed normalized alignment offset; positive moves the peer down/right.
+    #[serde(default)]
     pub offset: f32,
     /// enter hook
     pub cmd: Option<String>,
@@ -207,6 +210,9 @@ pub struct ClientState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FrontendEvent {
+    /// Reply to a capability query from this frontend connection.
+    Capabilities(FrontendCapabilities),
+    ManualPeerAdded(Result<(ClientHandle, ClientConfig, ClientState), String>),
     /// a client was created
     Created(ClientHandle, ClientConfig, ClientState),
     /// no such client
@@ -249,7 +255,9 @@ pub enum FrontendEvent {
     /// incoming disconnected
     IncomingDisconnected(SocketAddr),
     /// failed connection attempt (approval for fingerprint required)
-    ConnectionAttempt { fingerprint: String },
+    ConnectionAttempt {
+        fingerprint: String,
+    },
     PairingCode {
         id: u64,
         code: String,
@@ -263,8 +271,21 @@ pub enum FrontendEvent {
     },
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrontendCapabilities {
+    pub alignment_offsets: bool,
+    pub pairing_codes: bool,
+    pub manual_peers: bool,
+}
+
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum FrontendRequest {
+    GetCapabilities,
+    AddManualPeer {
+        host: String,
+        port: u16,
+    },
     HostPairing {
         id: u64,
         port: u16,

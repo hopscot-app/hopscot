@@ -94,7 +94,7 @@ Binary name: hopscot. Display name: Hopscot.
 - Keep diffs small. No drive-by refactors, formatting sweeps or dependency swaps.
 
 ## Testing
-Record results in ../hopscot-notes/ with date, commit hash, machines and network.
+Record results in docs/testing/ with date, commit hash, machines and network. Keep raw logs and private machine details local.
 Scenarios, stock vs ours:
 - Cursor crosses the edge both ways (laptop <-> Win11, laptop <-> Win10)
 - Pull Wi-Fi mid-capture: how long until local input returns?
