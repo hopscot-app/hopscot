@@ -9,6 +9,7 @@ mod titlebar;
 mod tray;
 mod tray_preview;
 mod wheel;
+mod window_state;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -136,12 +137,17 @@ struct HopscotApp {
     close_mode: tray::CloseMode,
     quitting: bool,
     wheel: wheel::Glide,
+    window_state: window_state::WindowState,
 }
 
 impl HopscotApp {
-    fn new(cc: &eframe::CreationContext<'_>, initial_page: Page) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        initial_page: Page,
+        window_state: window_state::WindowState,
+    ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
-        let palette = theme::Palette::hopscot(false);
+        let palette = theme::Palette::hopscot(true);
         theme::install_style(&cc.egui_ctx, palette);
         let (request_tx, request_rx) = mpsc::channel();
         let (backend_tx, backend_rx) = mpsc::channel();
@@ -200,14 +206,14 @@ impl HopscotApp {
             pending_authorization: None,
             device_confirmation: None,
             authorization_name: "Computer".into(),
-            light_theme: false,
+            light_theme: true,
             crossing_design: design::Design::default(),
             clipboard: clipboard_fixture::ClipboardFixture::default(),
             clipboard_status: None,
             clipboard_error: None,
             clipboard_polled_at: None,
             file_transfer: file_transfer::FileTransferUi::default(),
-            last_theme_t: 0.0,
+            last_theme_t: 1.0,
             sidebar_collapsed: false,
             multi_monitor_preview: false,
             peer_resolutions: BTreeMap::new(),
@@ -215,6 +221,7 @@ impl HopscotApp {
             close_mode,
             quitting: false,
             wheel: wheel::Glide::default(),
+            window_state,
         }
     }
 
@@ -2275,6 +2282,7 @@ impl HopscotApp {
             tray::spawn_headless_tray();
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         } else {
+            self.window_state.save();
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
@@ -2684,6 +2692,10 @@ impl HopscotApp {
 }
 
 impl eframe::App for HopscotApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.window_state.save();
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         Color32::TRANSPARENT.to_normalized_gamma_f32()
     }
@@ -2711,6 +2723,7 @@ impl eframe::App for HopscotApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        ctx.input(|input| self.window_state.observe(input.viewport(), input.viewport_rect().size()));
         let messages: Vec<_> = self.backend_rx.try_iter().collect();
         for message in messages {
             self.handle_message(message, &ctx);
@@ -3165,6 +3178,7 @@ fn main() -> eframe::Result {
 
     ensure_daemon_running();
     let start_hidden = std::env::var("HOPSCOT_HIDDEN").ok().as_deref() == Some("1");
+    let window_state = window_state::WindowState::load();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("io.github.revanthlol.Hopscot")
@@ -3172,15 +3186,15 @@ fn main() -> eframe::Result {
             .with_decorations(false)
             .with_transparent(true)
             .with_visible(!start_hidden)
-            .with_inner_size([1180.0, 760.0])
-            .with_maximized(true)
-            .with_min_inner_size([860.0, 600.0])
+            .with_inner_size(window_state.normal_size)
+            .with_maximized(window_state.maximized)
+            .with_min_inner_size(window_state::MIN_SIZE)
             .with_icon(brand::icon()),
         ..Default::default()
     };
     eframe::run_native(
         "io.github.revanthlol.Hopscot",
         options,
-        Box::new(move |cc| Ok(Box::new(HopscotApp::new(cc, initial_page)))),
+        Box::new(move |cc| Ok(Box::new(HopscotApp::new(cc, initial_page, window_state)))),
     )
 }

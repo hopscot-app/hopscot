@@ -61,7 +61,7 @@ impl CloseMode {
     }
 
     pub fn load() -> Self {
-        let Some(path) = ui_prefs_path() else {
+        let Some(path) = ui_prefs_dir().map(|dir| dir.join("ui.toml")) else {
             return Self::NormalHideToTray;
         };
         let Ok(contents) = fs::read_to_string(path) else {
@@ -78,7 +78,7 @@ impl CloseMode {
     }
 
     pub fn save(self) {
-        let Some(path) = ui_prefs_path() else {
+        let Some(path) = ui_prefs_dir().map(|dir| dir.join("ui.toml")) else {
             return;
         };
         if let Some(parent) = path.parent() {
@@ -88,14 +88,14 @@ impl CloseMode {
     }
 }
 
-fn ui_prefs_path() -> Option<PathBuf> {
+pub(crate) fn ui_prefs_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     let base = env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(not(windows))]
     let base = env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    base.map(|dir| dir.join("hopscot").join("ui.toml"))
+    base.map(|dir| dir.join("hopscot"))
 }
 
 /// Compact state mirrored into the native tray menu.

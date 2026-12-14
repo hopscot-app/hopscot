@@ -1549,6 +1549,7 @@ dependencies = [
  "input-emulation",
  "lan-mouse-ipc",
  "raw-window-handle",
+ "tempfile",
  "tray-icon",
  "windows-sys 0.61.2",
 ]
