@@ -2,6 +2,8 @@
 
 Cross-platform software KVM (one keyboard and mouse, shared clipboard, and LAN file transfer) for KDE Plasma (Wayland) and Windows.
 
+![Hopscot UI](screenshots/hopscot-ui.png)
+
 ## Overview
 
 Hopscot lets you control multiple computers on your local network using a single keyboard and mouse, with DTLS-encrypted input transport over UDP, temporary 6-digit code pairing, bidirectional plain-text clipboard sync, and peer-to-peer file transfers.
