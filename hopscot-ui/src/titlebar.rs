@@ -162,7 +162,8 @@ pub fn drag_strip(ui: &mut Ui, ctx: &egui::Context) {
 }
 
 /// Draw the custom notch window controls and 8-way resize edges.
-pub fn draw(ui: &mut Ui, ctx: &egui::Context, palette: theme::Palette) {
+/// Returns `true` when the close button is clicked.
+pub fn draw(ui: &mut Ui, ctx: &egui::Context, palette: theme::Palette) -> bool {
     if !maximized(ctx) {
         resize_edges(ui, ctx);
     }
@@ -193,9 +194,7 @@ pub fn draw(ui: &mut Ui, ctx: &egui::Context, palette: theme::Palette) {
     if notch_button(&mut child, WindowAction::Maximize, max_label, palette).clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized(ctx)));
     }
-    if notch_button(&mut child, WindowAction::Close, "Close", palette).clicked() {
-        ctx.send_viewport_cmd(ViewportCommand::Close);
-    }
+    notch_button(&mut child, WindowAction::Close, "Close", palette).clicked()
 }
 
 fn resize_edges(ui: &mut Ui, ctx: &egui::Context) {

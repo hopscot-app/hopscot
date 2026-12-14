@@ -343,6 +343,11 @@ async fn libei_event_handler(
 
 impl LibeiInputCapture {
     pub async fn new() -> std::result::Result<Self, LibeiCaptureCreationError> {
+        if let Ok(app_id) = ashpd::AppID::try_from("io.github.revanthlol.Hopscot") {
+            if let Err(err) = ashpd::register_host_app(app_id).await {
+                log::debug!("portal host app registration skipped: {err}");
+            }
+        }
         let input_capture = Box::pin(InputCapture::new().await?);
         let input_capture_ptr = input_capture.as_ref().get_ref() as *const InputCapture;
         let first_session = Some(create_session(unsafe { &*input_capture_ptr }).await?);

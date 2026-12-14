@@ -139,6 +139,8 @@ struct HopscotApp {
 impl HopscotApp {
     fn new(cc: &eframe::CreationContext<'_>, initial_page: Page) -> Self {
         theme::install_fonts(&cc.egui_ctx);
+        cc.egui_ctx
+            .options_mut(|o| o.input_options.line_scroll_speed = 120.0);
         let palette = theme::Palette::hopscot(false);
         theme::install_style(&cc.egui_ctx, palette);
         let (request_tx, request_rx) = mpsc::channel();
@@ -2257,6 +2259,23 @@ impl HopscotApp {
         }
     }
 
+    fn handle_close_request(&mut self, ctx: &egui::Context) {
+        if self.quitting || self.tray.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some();
+        if wayland || self.close_mode == tray::CloseMode::PerformanceExitGui {
+            self.quitting = true;
+            drop(self.tray.take());
+            tray::spawn_headless_tray();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
+    }
+
     fn handle_tray_action(&mut self, action: tray_preview::TrayAction, ctx: &egui::Context) {
         let paused = !self.paused_outgoing.is_empty();
         match action {
@@ -2731,19 +2750,7 @@ impl eframe::App for HopscotApp {
             self.handle_tray_action(mapped, &ctx);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
-            if self.tray.is_some() {
-                match self.close_mode {
-                    tray::CloseMode::NormalHideToTray => {
-                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                    }
-                    tray::CloseMode::PerformanceExitGui => {
-                        self.quitting = true;
-                        drop(self.tray.take());
-                        tray::spawn_headless_tray();
-                    }
-                }
-            }
+            self.handle_close_request(&ctx);
         }
         let p = self.palette;
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
@@ -2789,6 +2796,7 @@ impl eframe::App for HopscotApp {
                         ui.multiply_opacity(0.15 + 0.85 * t);
                         egui::ScrollArea::vertical()
                             .id_salt(("product-page", self.page))
+                            .animated(!theme::reduced_motion(&ctx))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 Frame::new().inner_margin(Margin::symmetric(28, 24)).show(
@@ -2818,7 +2826,9 @@ impl eframe::App for HopscotApp {
                                 );
                             });
                     });
-                titlebar::draw(ui, &ctx, p);
+                if titlebar::draw(ui, &ctx, p) {
+                    self.handle_close_request(&ctx);
+                }
             });
         self.toast(&ctx, now);
         if self.device_confirmation.is_some() {

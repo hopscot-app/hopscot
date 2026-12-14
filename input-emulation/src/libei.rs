@@ -106,6 +106,11 @@ fn write_token(token: &str) -> io::Result<()> {
 }
 
 async fn get_ei_fd() -> Result<(RemoteDesktop, Session<RemoteDesktop>, OwnedFd), ashpd::Error> {
+    if let Ok(app_id) = ashpd::AppID::try_from("io.github.revanthlol.Hopscot") {
+        if let Err(err) = ashpd::register_host_app(app_id).await {
+            log::debug!("portal host app registration skipped: {err}");
+        }
+    }
     let remote_desktop = RemoteDesktop::new().await?;
 
     let restore_token = read_token();
