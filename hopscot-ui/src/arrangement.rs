@@ -107,7 +107,7 @@ impl Crossing {
 const GAP: f32 = 3.0;
 
 impl Placement {
-    fn center(self, local_size: Vec2, peer_size: Vec2) -> Vec2 {
+    pub(crate) fn center(self, local_size: Vec2, peer_size: Vec2) -> Vec2 {
         let reach = (local_size + peer_size) / 2.0 + Vec2::splat(GAP);
         let shift = local_size / 2.0 * self.offset;
         match self.edge {
@@ -118,7 +118,7 @@ impl Placement {
         }
     }
 
-    fn snap(center: Vec2, local_size: Vec2, peer_size: Vec2) -> Self {
+    pub(crate) fn snap(center: Vec2, local_size: Vec2, peer_size: Vec2) -> Self {
         let reach = (local_size + peer_size) / 2.0 + Vec2::splat(GAP);
         let (edge, along, half) = if (center.x / reach.x).abs() >= (center.y / reach.y).abs() {
             (

@@ -10,6 +10,7 @@ mod tray;
 mod tray_preview;
 mod wheel;
 mod window_state;
+mod workspace_preview;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -3156,6 +3157,7 @@ fn main() -> eframe::Result {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--tray" => tray_only = true,
+            "--workspace-preview" => return workspace_preview::run(),
             "--page" => {
                 if let Some(name) = args.next() {
                     initial_page = match name.as_str() {

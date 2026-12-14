@@ -525,7 +525,7 @@ impl FileTransferUi {
     }
 }
 
-fn render_transfer_row(
+pub(crate) fn render_transfer_row(
     ui: &mut egui::Ui,
     transfer: &TransferStatus,
     authorized: &[(String, String)],
