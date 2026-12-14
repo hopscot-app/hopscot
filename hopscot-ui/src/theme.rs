@@ -93,7 +93,7 @@ impl Palette {
     pub fn bg(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(14, 14, 16),
+                Color32::from_rgb(11, 11, 13),
                 Color32::from_rgb(247, 247, 248),
             )
         } else {
@@ -103,7 +103,7 @@ impl Palette {
 
     pub fn surface(self) -> Color32 {
         if self.branded {
-            self.mix(Color32::from_rgb(28, 28, 32), Color32::WHITE)
+            self.mix(Color32::from_rgb(23, 23, 27), Color32::WHITE)
         } else {
             self.mix(SURFACE, Color32::from_rgb(252, 251, 253))
         }
@@ -112,7 +112,7 @@ impl Palette {
     pub fn inset(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(19, 19, 22),
+                Color32::from_rgb(16, 16, 19),
                 Color32::from_rgb(242, 242, 244),
             )
         } else {
@@ -123,7 +123,7 @@ impl Palette {
     pub fn chrome(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(34, 34, 38),
+                Color32::from_rgb(27, 27, 31),
                 Color32::from_rgb(234, 234, 239),
             )
         } else {
@@ -134,7 +134,7 @@ impl Palette {
     pub fn sidebar(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(21, 21, 24),
+                Color32::from_rgb(17, 17, 20),
                 Color32::from_rgb(239, 239, 241),
             )
         } else {
@@ -177,7 +177,7 @@ impl Palette {
 
     pub fn menu(self) -> Color32 {
         if self.branded {
-            self.mix(Color32::from_rgb(37, 37, 42), Color32::WHITE)
+            self.mix(Color32::from_rgb(30, 30, 35), Color32::WHITE)
         } else {
             self.mix(MENU, Color32::WHITE)
         }

@@ -509,14 +509,17 @@ impl HopscotApp {
                             ui.ctx().request_repaint();
                         }
                         if label_alpha > 0.01 {
-                            ui.add_space(10.0);
+                            ui.add_space(6.0);
                             ui.multiply_opacity(label_alpha);
                             brand::mark(ui, &self.logo);
-                            ui.add_space(10.0);
-                            ui.label(
-                                RichText::new("H O P S C O T")
-                                    .font(theme::bold(17.5))
-                                    .color(p.text()),
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new("HOPSCOT")
+                                        .font(theme::bold(17.5))
+                                        .extra_letter_spacing(1.0)
+                                        .color(p.text()),
+                                )
+                                .truncate(),
                             );
                         }
                     },
