@@ -1,12 +1,15 @@
 # Hopscot
 
-Cross-platform software KVM for KDE Plasma and Windows, based on lan-mouse.
+Cross-platform software KVM (one keyboard and mouse, shared clipboard, and LAN file transfer) for KDE Plasma (Wayland) and Windows.
 
-## Desktop development
+## Overview
 
-Use `hopscot-dev` for the current Linux and Windows development baseline.
-The CLI and daemon live in the root Rust workspace. The native product GUI
-has its own manifest in `hopscot-ui/`.
+Hopscot lets you control multiple computers on your local network using a single keyboard and mouse, with DTLS-encrypted input transport over UDP, temporary 6-digit code pairing, bidirectional plain-text clipboard sync, and peer-to-peer file transfers.
+
+- **Daemon & CLI**: Root Rust workspace (`hopscot`, `hopscot cli`, `hopscot daemon`).
+- **Desktop GUI**: Native `egui`/`eframe` application in `hopscot-ui/` (`hopscot-ui`), featuring a monochrome theme, Pair a device (6-digit LAN code + SHA-256 verification), Workspace arrangement canvas, Devices (clipboard & file-transfer controls), 18-effect crossing visuals, and Diagnostics.
+
+## Documentation
 
 - [Product roadmap](docs/plans/2026-12-13-hopscot-product-roadmap.md)
 - [Build and setup](docs/SETUP.md)
@@ -14,541 +17,129 @@ has its own manifest in `hopscot-ui/`.
 - [Device pairing](docs/testing/code-pairing.md)
 - [Hardware validation](docs/testing/hardware-2026-12-13.md)
 - [Performance measurements](docs/testing/performance-2026-12-13.md)
+- [Integration verification](docs/testing/2026-12-13-integration-verification.md)
 
-The badges below describe the upstream project.
+## Features & Architecture
 
-[![CI](https://github.com/feschber/lan-mouse/actions/workflows/rust.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/rust.yml) [![Cachix](https://github.com/feschber/lan-mouse/actions/workflows/cachix.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/cachix.yml) [![Release](https://github.com/feschber/lan-mouse/actions/workflows/release.yml/badge.svg)](https://github.com/feschber/lan-mouse/actions/workflows/release.yml)
+- **Input sharing**: Edge-based screen switching using `libei` / InputCapture portal v2 on KDE Plasma Wayland and low-level hooks / `SendInput` on Windows.
+- **Encryption & pairing**: All network traffic is encrypted via DTLS over UDP (`webrtc-dtls`) with mutual SHA-256 certificate fingerprint verification and 2-minute 6-digit pairing codes.
+- **Clipboard sync**: Opt-in per paired peer, plain-text up to 64 KiB, synced immediately while active.
+- **File transfer**: Peer-to-peer file and folder transfers with explicit receiver offer/accept/decline/cancel and progress tracking.
 
-[![crates.io](https://img.shields.io/crates/v/lan-mouse.svg)](https://crates.io/crates/lan-mouse)  [![license](https://img.shields.io/crates/l/lan-mouse.svg)](https://github.com/feschber/lan-mouse/blob/main/Cargo.toml)
+## Building from Source
 
-Hopscot is a *cross-platform* mouse and keyboard sharing software similar to universal-control on Apple devices.
-It allows for using multiple PCs via a single set of mouse and keyboard.
-This is also known as a Software KVM switch.
+### Linux (KDE Plasma Wayland)
 
-Goal of this project is to be an open-source alternative to proprietary tools like [Synergy 2/3](https://symless.com/synergy), [Share Mouse](https://www.sharemouse.com/de/)
-and other open source tools like [Deskflow](https://github.com/deskflow/deskflow) or [Input Leap](https://github.com/input-leap) (Synergy fork).
-
-Focus lies on performance, ease of use and a maintainable implementation that can be expanded to support additional backends for e.g. Android, iOS, ... in the future.
-
-***blazingly fast™*** because it's written in rust.
-
-- _Now with a gtk frontend_
-
-<picture>
-    <source media="(prefers-color-scheme: dark)" srcset="/screenshots/dark.png?raw=true">
-    <source media="(prefers-color-scheme: light)" srcset="/screenshots/light.png?raw=true">
-    <img alt="Screenshot of the upstream lan-mouse interface" srcset="/screenshots/dark.png">
-</picture>
-
-
-## Encryption
-
-Hopscot encrypts all network traffic using the DTLS implementation provided by [WebRTC.rs](https://github.com/webrtc-rs/webrtc).
-There are currently no mitigations in place for timing side-channel attacks.
-
-## OS Support
-
-The support information below is inherited from upstream. Hopscot hardware
-verification on KDE Plasma, Windows 11 and Windows 10 is pending.
-
-Most current desktop environments and operating systems are fully supported, this includes
-- GNOME >= 45
-- KDE Plasma >= 6.1
-- Most wlroots based compositors, including Sway (>= 1.8), Hyprland and Wayfire
-- Windows
-- MacOS
-
-
-### Caveats / Known Issues
-
-> [!Important]
-> - **X11** currently only has support for input emulation, i.e. can only be used on the receiving end.
->
-> - **Sway / wlroots**: Wlroots based compositors without libei support on the receiving end currently do not handle modifier events on the client side.
-> This results in CTRL / SHIFT / ALT / SUPER keys not working with a sending device that is NOT using the `layer-shell` backend
->
-> - **Wayfire**: If you are using [Wayfire](https://github.com/WayfireWM/wayfire), make sure to use a recent version (must be newer than October 23rd) and **add `shortcuts-inhibit` to the list of plugins in your wayfire config!**
-> Otherwise input capture will not work.
->
-> - **Windows**: The mouse cursor will be invisible when sending input to a Windows system if
-> there is no real mouse connected to the machine.
-
-For more detailed information about os support see [Detailed OS Support](#detailed-os-support)
-
-### Android & IOS
-
-A proof of concept for an Android / IOS Application by [rohitsangwan01](https://github.com/rohitsangwan01) can be found [here](https://github.com/rohitsangwan01/lan-mouse-mobile).
-It can be used as a remote control for any device supported by Hopscot.
-
-## Installation
-
-Distribution packages and upstream releases listed below install **lan-mouse**,
-not Hopscot. Build Hopscot from this checkout using the KDE commands below.
-Hopscot release artifacts will use the `hopscot-*` names when published.
-
-<details>
-    <summary>Arch Linux</summary>
-
-Lan Mouse can be installed from the [official repositories](https://archlinux.org/packages/extra/x86_64/lan-mouse/):
+Development build:
 
 ```sh
-pacman -S lan-mouse
+cargo build --locked --no-default-features \
+  --features libei_capture,libei_emulation,rdp_emulation
+cargo build --locked --manifest-path hopscot-ui/Cargo.toml
 ```
 
-The prerelease version (following `main`) is available on the AUR:
+Release build:
 
 ```sh
-paru -S lan-mouse-git
-```
-</details>
-
-
-<details>
-    <summary>Nix (OS)</summary>
-
-- nixpkgs: [search.nixos.org](https://search.nixos.org/packages?channel=unstable&show=lan-mouse&from=0&size=50&sort=relevance&type=packages&query=lan-mouse)
-- flake: [README.md](./nix/README.md)
-</details>
-
-<details>
-    <summary>Fedora</summary>
-You can install Lan Mouse from the [Terra Repository](https://terra.fyralabs.com).
-
-
-After enabling Terra:
-
-```sh
-dnf install lan-mouse
-```
-</details>
-
-<details>
-    <summary>MacOS</summary>
-
-- Download the package for your Mac (Intel or ARM) from the releases page
-- Unzip it
-- Remove the quarantine with `xattr -rd com.apple.quarantine "Hopscot.app"`
-- Launch the app
-- Use the menu bar item to open the settings window or quit Hopscot. Bundled macOS builds run as a menu bar app and do not keep a Dock icon visible.
-- Grant accessibility permissions in System Preferences
-
-</details>
-
-<details>
-    <summary>Windows</summary>
-
-Lan Mouse can be installed from the [winget community repositories](https://github.com/microsoft/winget-pkgs/tree/master/manifests/f/feschber/LanMouse):
-
-```sh
-winget install lan-mouse
-```
-
-</details>
-
-<details>
-    <summary>Manual Installation</summary>
-
-First make sure to [install the necessary dependencies](#installing-dependencies-for-development--compiling-from-source).
-
-Precompiled release binaries for Windows, MacOS and Linux are available in the [releases section](https://github.com/feschber/lan-mouse/releases).
-For Windows, the depenedencies are included in the .zip file, for other operating systems see [Installing Dependencies](#installing-dependencies-for-development--compiling-from-source).
-
-Alternatively, the `hopscot` binary can be compiled from source (see below).
-
-### Installing desktop file, app icon and firewall rules (optional)
-```sh
-# install hopscot (replace path/to/ with the correct path)
-sudo cp path/to/hopscot /usr/local/bin/
-
-# install app icon
-sudo mkdir -p /usr/local/share/icons/hicolor/scalable/apps
-sudo cp lan-mouse-gtk/resources/io.github.revanthlol.Hopscot.svg /usr/local/share/icons/hicolor/scalable/apps
-
-# update icon cache
-gtk-update-icon-cache /usr/local/share/icons/hicolor/
-
-# install desktop entry
-sudo mkdir -p /usr/local/share/applications
-sudo cp io.github.revanthlol.Hopscot.desktop /usr/local/share/applications
-
-# when using firewalld: install firewall rule
-sudo cp firewall/lan-mouse.xml /etc/firewalld/services
-# -> enable the service in firewalld settings
-```
-
-Instead of downloading from the releases, the `hopscot` binary
-can be easily compiled via cargo or nix:
-
-### Compiling and installing manually:
-```sh
-# compile in release mode
 cargo build --release --locked --no-default-features \
-  --features gtk,libei_capture,libei_emulation,rdp_emulation
-
-# install hopscot
-sudo cp target/release/hopscot /usr/local/bin/
+  --features libei_capture,libei_emulation,rdp_emulation
+cargo build --release --locked --manifest-path hopscot-ui/Cargo.toml
 ```
 
-### Compiling and installing via cargo:
-```sh
-# will end up in ~/.cargo/bin
-cargo install --path . --locked --no-default-features \
-  --features gtk,libei_capture,libei_emulation,rdp_emulation
-```
+### Windows
 
-### Upstream Nix packaging (not adapted for Hopscot):
-```sh
-# you can find the executable in result/bin/lan-mouse
-nix-build
-```
-### Conditional compilation
-Support for other platforms is omitted automatically based on the active
-rust toolchain.
-
-Additionally, available backends and frontends can be configured manually via
-[cargo features](https://doc.rust-lang.org/cargo/reference/features.html).
-
-E.g. if only support for sway is needed, the following command produces
-an executable with support for only the `layer-shell` capture backend
-and `wlroots` emulation backend:
-```sh
-cargo build --no-default-features --features layer_shell_capture,wlroots_emulation
-```
-For a detailed list of available features, checkout the [Cargo.toml](./Cargo.toml)
-</details>
-
-
-
-## Development
-
-### Git pre-commit hook
-
-This repository includes a local git hooks directory `.githooks/` with a `pre-commit` script that enforces formatting, lints, and tests before allowing a commit.  It is optional to enable it, but it will prevent you from committing code with failing unit tests or that needs clippy/fmt fixes. To enable the hook locally:
-
-1. Make the hook executable:
+Development / release build (daemon & CLI):
 
 ```sh
-chmod +x .githooks/pre-commit
+cargo build --locked --no-default-features
+cargo build --release --locked --no-default-features
 ```
 
-2. Point git to the hooks directory (one-time per clone):
+GUI:
 
 ```sh
-git config core.hooksPath .githooks
+cargo build --release --locked --manifest-path hopscot-ui/Cargo.toml
 ```
-
-The `pre-commit` script runs `cargo fmt --all` (and fails if files were modified), `cargo clippy --workspace --all-targets --all-features -- -D warnings`, and `cargo test --workspace --all-features`.
-
-### Dependencies & Compiling from Source
-<details>
-    <summary>MacOS</summary>
-
-```sh
-# Install dependencies
-brew install libadwaita pkg-config imagemagick
-cargo install cargo-bundle
-# Create the macOS icon file
-scripts/makeicns.sh
-# Create the .app bundle
-cargo bundle
-# Copy all dynamic libraries into the bundle, and update the bundle to find them there
-scripts/copy-macos-dylib.sh
-```
-</details>
-
-<details>
-    <summary>Ubuntu and derivatives</summary>
-
-```sh
-sudo apt install libadwaita-1-dev libgtk-4-dev libx11-dev libxtst-dev
-```
-</details>
-
-<details>
-    <summary>Arch and derivatives</summary>
-
-```sh
-sudo pacman -S libadwaita gtk libx11 libxtst
-```
-</details>
-
-<details>
-    <summary>Fedora and derivatives</summary>
-
-```sh
-sudo dnf install libadwaita-devel libXtst-devel libX11-devel
-```
-</details>
-<details>
-    <summary>Nix</summary>
-
-```sh
-nix-shell .
-```
-</details>
-<details>
-    <summary>Nix (flake)</summary>
-
-```sh
-nix develop
-```
-</details>
-
-<details>
-    <summary>Windows</summary>
-
-- First install [Rust](https://www.rust-lang.org/tools/install).
-
-- Then follow the instructions at [gtk-rs.org](https://gtk-rs.org/gtk4-rs/stable/latest/book/installation_windows.html)
-
-*TLDR:*
-
-Build gtk from source
-
-- The following commands should be run in an **admin power shell** instance:
-```sh
-# install chocolatey
-Set-ExecutionPolicy Bypass -Scope Process -Force; iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
-
-# install gvsbuild dependencies
-choco install python git msys2 visualstudio2022-workload-vctools
-```
-
-- The following commands should be run in a **regular power shell** instance:
-
-```sh
-# install gvsbuild with python
-python -m pip install --user pipx
-python -m pipx ensurepath
-```
-
-- Relaunch your powershell instance so the changes in the environment are reflected.
-```sh
-pipx install gvsbuild
-
-# build gtk + libadwaita
-gvsbuild build gtk4 libadwaita librsvg adwaita-icon-theme
-```
-
-- **Make sure to add the directory** `C:\gtk-build\gtk\x64\release\bin`
-[**to the `PATH` environment variable**]((https://learn.microsoft.com/en-us/previous-versions/office/developer/sharepoint-2010/ee537574(v=office.14))). Otherwise the project will fail to build.
-
-To avoid building GTK from source, it is possible to disable
-the gtk frontend (see conditional compilation).
-</details>
 
 ## Usage
-<details>
-    <summary>Gtk Frontend</summary>
 
-By default the gtk frontend will open when running `hopscot`.
+### Daemon & GUI
 
-To connect a device you want to control, simply click the `Add` button and enter the hostname
-of the device.
-
-On the *remote* device, authorize your *local* device for incoming traffic using the `Authorize` button
-under the "Incoming Connections" section.
-The fingerprint for authorization can be found under the general section of your *local* device.
-It is of the form "aa:bb:cc:..."
-
-Authorized devices can be persisted using the configuration file (see [Configuration](#configuration)).
-
-If the device still can not be entered, make sure you have UDP port `4242` (or the one selected) opened up in your firewall.
-</details>
-
-<details>
-    <summary>Command Line Interface</summary>
-
-The cli interface can be accessed by passing `cli` as a commandline argument.
-Use
-```sh
-hopscot cli help
-```
- to list the available commands and
-```sh
-hopscot cli <cmd> help
-```
-for information on how to use a specific command.
-
-</details>
-
-<details>
-    <summary>Daemon Mode</summary>
-
-Hopscot can be launched in daemon mode to keep it running in the background (e.g. for use in a systemd-service).
-
-To do so, use the `daemon` subcommand:
+Start the background service:
 
 ```sh
 hopscot daemon
 ```
-</details>
 
-## Systemd Service
+Launch the desktop GUI (`hopscot-ui`), or pass `HOPSCOT_HIDDEN=1` to start it hidden. Debug logging uses `HOPSCOT_LOG_LEVEL=debug`.
 
-In order to start hopscot with a graphical session automatically,
-the [systemd-service](service/hopscot.service) can be used:
-
-Copy the file to `~/.config/systemd/user/` and enable the service:
+### Command Line Interface
 
 ```sh
-cp service/hopscot.service ~/.config/systemd/user
+hopscot cli help
+hopscot cli <cmd> help
+```
+
+### Systemd User Service (Linux)
+
+```sh
+cp service/hopscot.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now hopscot.service
 ```
+
 > [!Important]
-> Make sure to point `ExecStart=/usr/bin/hopscot daemon` to the actual `hopscot` binary (in case it is not under `/usr/bin`, e.g. when installed manually.
+> Ensure `ExecStart` in `hopscot.service` points to your installed `hopscot` binary path.
 
-
-## Configuration
-The configuration directory is now `~/.config/hopscot` (or `$XDG_CONFIG_HOME/hopscot`).
-Stop both applications first. If the destination does not exist, migrate the whole
-old directory so the certificate and authorized peers are retained:
+### Desktop Icon & Entry (Linux)
 
 ```sh
-[ ! -e ~/.config/hopscot ] && mv ~/.config/lan-mouse ~/.config/hopscot
+sudo mkdir -p /usr/local/share/icons/hicolor/scalable/apps
+sudo cp resources/io.github.revanthlol.Hopscot.svg /usr/local/share/icons/hicolor/scalable/apps/
+sudo mkdir -p /usr/local/share/applications
+sudo cp io.github.revanthlol.Hopscot.desktop /usr/local/share/applications/
 ```
 
-The certificate keeps its existing filename inside that directory. Windows uses
-`%LOCALAPPDATA%\hopscot` instead of `%LOCALAPPDATA%\lan-mouse`; move the old
-folder with both apps stopped and no destination folder present.
-Portal tokens now use `$XDG_CACHE_HOME/hopscot` (default `~/.cache/hopscot`).
-The existing remote-desktop token can be moved from the old cache directory;
-otherwise consent may be requested again. PR #515 adds a capture token there too.
-Local IPC socket names and the Windows loopback port remain internal legacy names;
-do not run Hopscot and lan-mouse services simultaneously.
-Debug logging uses `HOPSCOT_LOG_LEVEL=debug`; `HOPSCOT_HIDDEN=1` starts the GUI hidden.
+## Configuration
 
-To automatically load clients on startup, the file `$XDG_CONFIG_HOME/hopscot/config.toml` is parsed.
-`$XDG_CONFIG_HOME` defaults to `~/.config/`.
+- **Linux config**: `~/.config/hopscot/config.toml` (or `$XDG_CONFIG_HOME/hopscot/config.toml`)
+- **Linux cache (portal tokens)**: `~/.cache/hopscot/` (or `$XDG_CACHE_HOME/hopscot/`)
+- **Windows config & certificates**: `%LOCALAPPDATA%\hopscot\`
+- **Default UDP port**: `4242` (code pairing uses `4243` UDP)
 
-To create this file you can copy the following example config:
-
-### Example config
-> [!TIP]
-> key symbols in the release bind are named according
-> to their names in [input-event/src/scancode.rs#L172](input-event/src/scancode.rs#L176).
-> This is bound to change
+### Example `config.toml`
 
 ```toml
-# example configuration
-
-# configure release bind
 release_bind = [ "KeyA", "KeyS", "KeyD", "KeyF" ]
-
-# optional port (defaults to 4242)
 port = 4242
 
-# list of authorized tls certificate fingerprints that
-# are accepted for incoming traffic
 [authorized_fingerprints]
-"bc:05:ab:7a:a4:de:88:8c:2f:92:ac:bc:b8:49:b8:24:0d:44:b3:e6:a4:ef:d7:0b:6c:69:6d:77:53:0b:14:80" = "iridium"
+"bc:05:ab:7a:a4:de:88:8c:2f:92:ac:bc:b8:49:b8:24:0d:44:b3:e6:a4:ef:d7:0b:6c:69:6d:77:53:0b:14:80" = "thinkpad-win11"
 
-# define a client on the right side with host name "iridium"
 [[clients]]
-# position (left | right | top | bottom)
 position = "right"
-# hostname
-hostname = "iridium"
-# activate this client immediately when hopscot is started
+hostname = "thinkpad-win11"
 activate_on_startup = true
-# optional list of (known) ip addresses
-ips = ["192.168.178.156"]
-
-# define a client on the left side with IP address 192.168.178.189
-[[clients]]
-position = "left"
-# The hostname is optional: When no hostname is specified,
-# at least one ip address needs to be specified.
-hostname = "thorium"
-# ips for ethernet and wifi
-ips = ["192.168.178.189", "192.168.178.172"]
-# optional port
+ips = ["192.168.0.102"]
 port = 4242
 ```
 
-Where `left` can be either `left`, `right`, `top` or `bottom`.
+## Known Limitations
 
-## Roadmap
-- [x] Graphical frontend (gtk + libadwaita)
-- [x] respect xdg-config-home for config file location.
-- [x] IP Address switching
-- [x] Liveness tracking Automatically ungrab mouse when client unreachable
-- [x] Liveness tracking: Automatically release keys, when server offline
-- [x] MacOS KeyCode Translation
-- [x] Libei Input Capture
-- [x] MacOS Input Capture
-- [x] Windows Input Capture
-- [x] Encryption
-- [ ] X11 Input Capture
-- [ ] Latency measurement and visualization
-- [ ] Bandwidth usage measurement and visualization
-- [ ] Clipboard support
-
-
-## Detailed OS Support
-
-In order to use a device for sending events, an **input-capture** backend is required, while receiving events requires
-a supported **input-emulation** *and* **input-capture** backend.
-
-A suitable backend is chosen automatically based on the active desktop environment / compositor.
-
-The following sections detail the emulation and capture backends provided by hopscot and their support in desktop environments / operating systems.
-
-### Input Emulation Support
-
-| Desktop / Backend         | wlroots                  | libei                    | remote-desktop portal    | windows                  |   macos                                | x11                |
-|---------------------------|--------------------------|--------------------------|--------------------------|--------------------------|----------------------------------------|--------------------|
-| Wayland (wlroots)         | :heavy_check_mark:       |                          |                          |                          |                                        |                    |
-| Wayland (KDE)             |                          | :heavy_check_mark:       | :heavy_check_mark:       |                          |                                        |                    |
-| Wayland (Gnome)           |                          | :heavy_check_mark:       | :heavy_check_mark:       |                          |                                        |                    |
-| Windows                   |                          |                          |                          | :heavy_check_mark:       |                                        |                    |
-| MacOS                     |                          |                          |                          |                          |   :heavy_check_mark:                   |                    |
-| X11                       |                          |                          |                          |                          |                                        | :heavy_check_mark: |
-
-- `wlroots`: This backend makes use of the [wlr-virtual-pointer-unstable-v1](https://wayland.app/protocols/wlr-virtual-pointer-unstable-v1) and [virtual-keyboard-unstable-v1](https://wayland.app/protocols/virtual-keyboard-unstable-v1) protocols and is supported by most wlroots based compositors.
-- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) and is supported by GNOME >= 45 or KDE Plasma >= 6.1.
-- `xdp`: This backend uses the [freedesktop remote-desktop-portal](https://flatpak.github.io/xdg-desktop-portal/#gdbus-org.freedesktop.portal.RemoteDesktop) and is supported on GNOME and Plasma.
-- `x11`: Backend for X11 sessions.
-- `windows`: Backend for Windows.
-- `macos`: Backend for MacOS.
-
-
-
-### Input Capture Support
-
-| Desktop / Backend         | layer-shell              | libei                    | windows                  |   macos                                | x11 |
-|---------------------------|--------------------------|--------------------------|--------------------------|----------------------------------------|-----|
-| Wayland (wlroots)         | :heavy_check_mark:       |                          |                          |                                        |     |
-| Wayland (KDE)             | :heavy_check_mark:       | :heavy_check_mark:       |                          |                                        |     |
-| Wayland (Gnome)           |                          | :heavy_check_mark:       |                          |                                        |     |
-| Windows                   |                          |                          | :heavy_check_mark:       |                                        |     |
-| MacOS                     |                          |                          |                          |   :heavy_check_mark:                   |     |
-| X11                       |                          |                          |                          |                                        | WIP |
-
-- `layer-shell`: This backend creates a single pixel wide window on the edges of Displays to capture the cursor using the [layer-shell protocol](https://wayland.app/protocols/wlr-layer-shell-unstable-v1).
-- `libei`: This backend uses [libei](https://gitlab.freedesktop.org/libinput/libei) and is supported by GNOME >= 45 or KDE Plasma >= 6.1.
-- `windows`: Backend for input capture on Windows.
-- `macos`: Backend for input capture on MacOS.
-- `x11`: TODO (not yet supported)
+- **Windows UAC / lock screen**: `SendInput` cannot deliver input to elevated windows, UAC prompts, or the lock screen unless running elevated.
+- **Windows cursor visibility**: The Windows cursor can be invisible when no physical mouse is attached.
+- **X11 capture**: Emulation only; input capture on X11 is not supported.
 
 ## Attribution
 
-Hopscot is based on **lan-mouse by feschber (GPL-3.0)**:
+Hopscot is based on **lan-mouse** by feschber (GPL-3.0):
 https://github.com/feschber/lan-mouse
 
-The existing license is GPL-3.0-or-later; LICENSE, copyright notices, upstream
-contributors, artwork and commit history are preserved. Distribution-package
-instructions and upstream project links above retain their upstream names.
+License is `GPL-3.0-or-later`; `LICENSE`, existing copyright notices, and upstream commit history are preserved.
 
-### Changes
+### Hopscot Changes & Integrated Upstream PRs
 
-- Renamed the application, binary, GTK application ID, directories, desktop/service
-  files and release artifact names to Hopscot; internal workspace crate names remain.
-- Upstream PRs merged: none. PR #515 (capture-token persistence), #516 (SendInput
-  fail-fast) and #533 (outgoing peer authentication) are separate review branches.
-- The home-test candidate applies the prepared changes from those branches for
-  combined testing, retaining their source history/credit. It adds the console
-  fingerprint command, planning/testing documentation and scoped build/install
-  helpers. Promotion to `main` remains gated on hardware results.
-- Further changes will be recorded here after review and hardware testing.
+- Rebranded user-facing application, binary, directories, desktop/service files, and UI to **Hopscot** while keeping internal workspace crate names.
+- Built the native monochrome `egui`/`eframe` desktop GUI (`hopscot-ui`) and removed the legacy GTK4/libadwaita frontend.
+- Added 6-digit LAN code pairing, bidirectional plain-text clipboard sync, LAN file transfer, and 18-effect crossing visuals.
+- Integrated upstream PRs `#515` (InputCapture v2 `restore_token` persistence), `#516` (`SendInput` fail-fast), and `#533` (outgoing peer fingerprint verification).
