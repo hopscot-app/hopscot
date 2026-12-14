@@ -13,7 +13,7 @@ pub fn card<R>(
     Frame::new()
         .fill(palette.surface())
         .stroke(Stroke::new(1.0, palette.glass(0.08)))
-        .corner_radius(18)
+        .corner_radius(theme::SURFACE_RADIUS)
         .inner_margin(18)
         .show(ui, add)
 }
@@ -40,7 +40,7 @@ pub fn dialog(id: &'static str, palette: Palette) -> egui::Modal {
             Frame::new()
                 .fill(palette.surface())
                 .stroke(Stroke::new(1.0, palette.glass(0.1)))
-                .corner_radius(18)
+                .corner_radius(theme::SURFACE_RADIUS)
                 .inner_margin(22),
         )
         .backdrop_color(Color32::from_black_alpha(90))

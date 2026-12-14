@@ -177,7 +177,7 @@ impl FileTransferUi {
 
         egui::Frame::new()
             .fill(palette.inset())
-            .corner_radius(14)
+            .corner_radius(theme::SURFACE_RADIUS)
             .stroke(Stroke::new(1.0, palette.glass(0.08)))
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
@@ -221,7 +221,7 @@ impl FileTransferUi {
                     let mut dismiss = false;
                     egui::Frame::new()
                         .fill(palette.surface())
-                        .corner_radius(10)
+                        .corner_radius(theme::SURFACE_RADIUS)
                         .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.35)))
                         .inner_margin(Margin::symmetric(10, 8))
                         .show(ui, |ui| {
@@ -536,7 +536,7 @@ fn render_transfer_row(
 
     egui::Frame::new()
         .fill(palette.surface())
-        .corner_radius(10)
+        .corner_radius(theme::SURFACE_RADIUS)
         .stroke(Stroke::new(1.0, palette.glass(0.06)))
         .inner_margin(Margin::same(10))
         .show(ui, |ui| {

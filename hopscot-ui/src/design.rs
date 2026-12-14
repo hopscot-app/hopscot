@@ -237,12 +237,41 @@ impl Design {
                 Rect::from_min_max(pos2(midpoint.x, canvas.top()), canvas.max),
             ]
         };
-        for (pane, fill) in panes.into_iter().zip([left_bg, right_bg]) {
-            ui.painter().rect_filled(pane, 0, fill);
+        let radius = theme::SURFACE_RADIUS;
+        let pane_corners = if self.horizontal {
+            [
+                egui::CornerRadius {
+                    nw: radius,
+                    ne: radius,
+                    ..Default::default()
+                },
+                egui::CornerRadius {
+                    sw: radius,
+                    se: radius,
+                    ..Default::default()
+                },
+            ]
+        } else {
+            [
+                egui::CornerRadius {
+                    nw: radius,
+                    sw: radius,
+                    ..Default::default()
+                },
+                egui::CornerRadius {
+                    ne: radius,
+                    se: radius,
+                    ..Default::default()
+                },
+            ]
+        };
+        for ((pane, corners), fill) in panes.into_iter().zip(pane_corners).zip([left_bg, right_bg])
+        {
+            ui.painter().rect_filled(pane, corners, fill);
         }
         ui.painter().rect_stroke(
             canvas,
-            10,
+            radius,
             Stroke::new(1.0, palette.glass(0.10)),
             egui::StrokeKind::Inside,
         );

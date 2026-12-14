@@ -34,7 +34,7 @@ pub fn show(
 
     egui::Frame::new()
         .fill(palette.menu())
-        .corner_radius(14)
+        .corner_radius(theme::SURFACE_RADIUS)
         .stroke(Stroke::new(1.0, palette.glass(0.12)))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {

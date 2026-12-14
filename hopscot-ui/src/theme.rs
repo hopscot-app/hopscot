@@ -7,6 +7,9 @@ use std::sync::Arc;
 
 use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId};
 
+/// Corner radius for windows, panels, cards, and other major surfaces.
+pub const SURFACE_RADIUS: u8 = 16;
+
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub light: bool,
@@ -430,8 +433,8 @@ pub fn install_style(ctx: &egui::Context, palette: Palette) {
         visuals.selection.bg_fill = palette.accent.gamma_multiply(0.5 - 0.2 * palette.light_mix);
         visuals.hyperlink_color = palette.secondary_accent();
         visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
-        visuals.window_corner_radius = egui::CornerRadius::same(18);
-        visuals.menu_corner_radius = egui::CornerRadius::same(16);
+        visuals.window_corner_radius = egui::CornerRadius::same(SURFACE_RADIUS);
+        visuals.menu_corner_radius = egui::CornerRadius::same(SURFACE_RADIUS);
         let shadow_alpha = (128.0 - 87.0 * palette.light_mix).round() as u8;
         visuals.popup_shadow = egui::epaint::Shadow {
             offset: [0, 8],

@@ -121,7 +121,7 @@ impl ClipboardFixture {
 
         egui::Frame::new()
             .fill(palette.inset())
-            .corner_radius(14)
+            .corner_radius(theme::SURFACE_RADIUS)
             .stroke(Stroke::new(1.0, palette.glass(0.08)))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {
@@ -231,7 +231,7 @@ impl ClipboardFixture {
 
         egui::Frame::new()
             .fill(palette.inset())
-            .corner_radius(14)
+            .corner_radius(theme::SURFACE_RADIUS)
             .stroke(Stroke::new(1.0, palette.glass(0.08)))
             .inner_margin(egui::Margin::same(14))
             .show(ui, |ui| {

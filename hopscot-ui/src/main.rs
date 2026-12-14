@@ -494,7 +494,7 @@ impl HopscotApp {
             .frame(
                 Frame::new()
                     .fill(p.sidebar())
-                    .corner_radius(20)
+                    .corner_radius(theme::SURFACE_RADIUS)
                     .outer_margin(Margin::same(12))
                     .inner_margin(Margin::symmetric(10, 16)),
             )
@@ -1092,7 +1092,7 @@ impl HopscotApp {
         let mut view_clicked = false;
         Frame::new()
             .fill(p.inset())
-            .corner_radius(14)
+            .corner_radius(theme::SURFACE_RADIUS)
             .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.35)))
             .inner_margin(Margin::same(14))
             .show(ui, |ui| {
@@ -1600,7 +1600,7 @@ impl HopscotApp {
 
             Frame::new()
                 .fill(p.inset())
-                .corner_radius(14)
+                .corner_radius(theme::SURFACE_RADIUS)
                 .stroke(Stroke::new(1.0, p.glass(0.10)))
                 .inner_margin(Margin::symmetric(12, 10))
                 .show(ui, |ui| {
@@ -1851,7 +1851,7 @@ impl HopscotApp {
             let host_focused = ui.ctx().memory(|m| m.has_focus(host_id));
             Frame::new()
                 .fill(p.inset())
-                .corner_radius(14)
+                .corner_radius(theme::SURFACE_RADIUS)
                 .stroke(Stroke::new(
                     if host_focused { 1.5 } else { 1.0 },
                     if host_focused {
@@ -2501,7 +2501,7 @@ impl HopscotApp {
                 let resp = Frame::new()
                     .fill(p.menu())
                     .stroke(Stroke::new(1.0, p.glass(0.12)))
-                    .corner_radius(22)
+                    .corner_radius(theme::SURFACE_RADIUS)
                     .inner_margin(Margin::symmetric(18, 11))
                     .shadow(egui::epaint::Shadow {
                         offset: [0, 8],
@@ -2776,7 +2776,7 @@ impl eframe::App for HopscotApp {
         }
         let p = self.palette;
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
-        let window_radius = if maximized { 0 } else { 16 };
+        let window_radius = if maximized { 0 } else { theme::SURFACE_RADIUS };
         let window_stroke = if maximized {
             Stroke::NONE
         } else {
@@ -2903,7 +2903,7 @@ fn pair_card(
         footer.set_clip_rect(footer.clip_rect().intersect(footer_rect));
         footer.painter().rect(
             footer_rect,
-            12.0,
+            theme::SURFACE_RADIUS,
             palette.inset(),
             Stroke::new(1.0, palette.glass(0.08)),
             egui::StrokeKind::Inside,

@@ -179,10 +179,10 @@ pub fn show(
     let (canvas, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let painter = ui.painter().with_clip_rect(canvas);
     let center = canvas.center();
-    painter.rect_filled(canvas, 12, palette.bg());
+    painter.rect_filled(canvas, theme::SURFACE_RADIUS, palette.bg());
     painter.rect_stroke(
         canvas,
-        12,
+        theme::SURFACE_RADIUS,
         Stroke::new(1.0, palette.glass(0.08)),
         egui::StrokeKind::Inside,
     );

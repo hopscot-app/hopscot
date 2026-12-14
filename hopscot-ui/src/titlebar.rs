@@ -43,8 +43,8 @@ fn paint_notch(painter: &egui::Painter, body: Rect, palette: theme::Palette, max
         Color32::from_rgba_unmultiplied(0, 0, 0, 110)
     };
     let corner = egui::CornerRadius {
-        sw: 14,
-        ne: if maximized { 0 } else { 16 },
+        sw: theme::SURFACE_RADIUS,
+        ne: if maximized { 0 } else { theme::SURFACE_RADIUS },
         ..Default::default()
     };
     painter.rect_filled(body, corner, fill);
