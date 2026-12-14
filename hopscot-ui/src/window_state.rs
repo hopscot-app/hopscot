@@ -2,7 +2,7 @@ use std::{fs, io::Write, path::Path};
 
 use egui::{Vec2, ViewportInfo, vec2};
 
-pub(crate) const MIN_SIZE: Vec2 = vec2(860.0, 600.0);
+pub(crate) const MIN_SIZE: Vec2 = vec2(1200.0, 840.0);
 
 #[derive(Clone, Copy)]
 pub(crate) struct WindowState {
@@ -83,7 +83,7 @@ mod tests {
         let mut window = WindowState::default();
         assert_eq!(window.normal_size, MIN_SIZE);
         assert!(!window.maximized);
-        let normal = vec2(1040.0, 720.0);
+        let normal = vec2(1360.0, 940.0);
         let mut viewport = ViewportInfo {
             maximized: Some(false),
             ..Default::default()
