@@ -6,6 +6,7 @@ mod clipboard_fixture;
 mod design;
 mod file_transfer;
 mod titlebar;
+mod tray;
 mod tray_preview;
 
 use std::{
@@ -130,16 +131,27 @@ struct HopscotApp {
     sidebar_collapsed: bool,
     multi_monitor_preview: bool,
     peer_resolutions: BTreeMap<ClientHandle, arrangement::Resolution>,
+    tray: Option<tray::TrayHandle>,
+    close_mode: tray::CloseMode,
+    quitting: bool,
 }
 
 impl HopscotApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    fn new(cc: &eframe::CreationContext<'_>, initial_page: Page) -> Self {
         theme::install_fonts(&cc.egui_ctx);
         let palette = theme::Palette::hopscot(false);
         theme::install_style(&cc.egui_ctx, palette);
         let (request_tx, request_rx) = mpsc::channel();
         let (backend_tx, backend_rx) = mpsc::channel();
         start_backend(request_rx, backend_tx, cc.egui_ctx.clone());
+        let tray = match tray::TrayHandle::new(Some(cc.egui_ctx.clone())) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                eprintln!("hopscot-ui tray unavailable: {err}");
+                None
+            }
+        };
+        let close_mode = tray::CloseMode::load();
 
         Self {
             palette,
@@ -149,8 +161,8 @@ impl HopscotApp {
             connected: false,
             capabilities: FrontendCapabilities::default(),
             connection_error: None,
-            page: Page::Workspace,
-            shown_page: Page::Workspace,
+            page: initial_page,
+            shown_page: initial_page,
             page_changed_at: None,
             devices: BTreeMap::new(),
             paused_outgoing: BTreeSet::new(),
@@ -197,6 +209,9 @@ impl HopscotApp {
             sidebar_collapsed: false,
             multi_monitor_preview: false,
             peer_resolutions: BTreeMap::new(),
+            tray,
+            close_mode,
+            quitting: false,
         }
     }
 
@@ -2167,10 +2182,66 @@ impl HopscotApp {
             }
         });
         ui.add_space(14.0);
+        arrive::card(ui, p, "settings-window-tray", 4, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(
+                RichText::new("Window & System Tray")
+                    .font(theme::bold(17.0))
+                    .color(p.text()),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Choose what happens when you close the Hopscot window. The system tray stays accessible in both modes.")
+                    .font(theme::regular(12.0))
+                    .color(p.text_dim()),
+            );
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                if widgets::pill(
+                    ui,
+                    "Normal mode (Hide to tray)",
+                    None,
+                    self.close_mode == tray::CloseMode::NormalHideToTray,
+                    p,
+                )
+                .clicked()
+                {
+                    self.close_mode = tray::CloseMode::NormalHideToTray;
+                    self.close_mode.save();
+                }
+                if widgets::pill(
+                    ui,
+                    "Performance mode (Exit GUI on close)",
+                    None,
+                    self.close_mode == tray::CloseMode::PerformanceExitGui,
+                    p,
+                )
+                .clicked()
+                {
+                    self.close_mode = tray::CloseMode::PerformanceExitGui;
+                    self.close_mode.save();
+                }
+            });
+            ui.add_space(6.0);
+            let mode_note = match self.close_mode {
+                tray::CloseMode::NormalHideToTray => {
+                    "Normal mode keeps the window hidden for instant (~16 ms) reopen (~60-115 MiB combined RAM, ~0% idle CPU/GPU)."
+                }
+                tray::CloseMode::PerformanceExitGui => {
+                    "Performance mode exits the GUI to free OpenGL memory and hands the tray to a lightweight headless tray process."
+                }
+            };
+            ui.label(
+                RichText::new(mode_note)
+                    .font(theme::regular(11.5))
+                    .color(p.text_faint()),
+            );
+        });
+        ui.add_space(14.0);
         let active_peers = self.devices.values().filter(|d| d.state.active).count();
         let paused = !self.paused_outgoing.is_empty();
         let mut tray_action = None;
-        arrive::card(ui, p, "settings-tray-mock", 4, |ui| {
+        arrive::card(ui, p, "settings-tray-mock", 5, |ui| {
             ui.set_min_width(ui.available_width());
             tray_action = tray_preview::show(
                 ui,
@@ -2181,8 +2252,15 @@ impl HopscotApp {
                 p,
             );
         });
-        match tray_action {
-            Some(tray_preview::TrayAction::TogglePause) => {
+        if let Some(action) = tray_action {
+            self.handle_tray_action(action, ui.ctx());
+        }
+    }
+
+    fn handle_tray_action(&mut self, action: tray_preview::TrayAction, ctx: &egui::Context) {
+        let paused = !self.paused_outgoing.is_empty();
+        match action {
+            tray_preview::TrayAction::TogglePause => {
                 if !self.connected {
                     self.message = Some("Service offline — cannot toggle sharing.".into());
                 } else if paused {
@@ -2203,7 +2281,7 @@ impl HopscotApp {
                     }
                 }
             }
-            Some(tray_preview::TrayAction::SendFile) => {
+            tray_preview::TrayAction::SendFile => {
                 if self.selected.is_none() {
                     let eligible = self
                         .devices
@@ -2219,14 +2297,17 @@ impl HopscotApp {
                     }
                 }
                 self.page = Page::Devices;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            Some(tray_preview::TrayAction::OpenHopscot) => {
-                self.page = Page::Workspace;
+            tray_preview::TrayAction::OpenHopscot => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            Some(tray_preview::TrayAction::Quit) => {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            tray_preview::TrayAction::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            None => {}
         }
     }
 
@@ -2630,6 +2711,40 @@ impl eframe::App for HopscotApp {
             self.palette = theme::Palette::hopscot_mix(theme_t);
             theme::install_style(&ctx, self.palette);
         }
+        let active_peers = self.devices.values().filter(|d| d.state.active).count();
+        let snapshot = tray::TraySnapshot {
+            connected: self.connected,
+            paused: !self.paused_outgoing.is_empty(),
+            active_peers,
+            file_transfer_capable: self.capabilities.file_transfer,
+        };
+        if let Some(tray_handle) = &mut self.tray {
+            tray_handle.sync(snapshot);
+        }
+        while let Some(ev) = self.tray.as_ref().and_then(|t| t.poll()) {
+            let mapped = match ev {
+                tray::TrayEvent::TogglePause => tray_preview::TrayAction::TogglePause,
+                tray::TrayEvent::SendFile => tray_preview::TrayAction::SendFile,
+                tray::TrayEvent::OpenHopscot => tray_preview::TrayAction::OpenHopscot,
+                tray::TrayEvent::Quit => tray_preview::TrayAction::Quit,
+            };
+            self.handle_tray_action(mapped, &ctx);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            if self.tray.is_some() {
+                match self.close_mode {
+                    tray::CloseMode::NormalHideToTray => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    }
+                    tray::CloseMode::PerformanceExitGui => {
+                        self.quitting = true;
+                        drop(self.tray.take());
+                        tray::spawn_headless_tray();
+                    }
+                }
+            }
+        }
         let p = self.palette;
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         let window_radius = if maximized { 0 } else { 16 };
@@ -2958,12 +3073,39 @@ fn position_index(position: Position) -> usize {
 }
 
 fn main() -> eframe::Result {
+    let mut args = std::env::args().skip(1);
+    let mut tray_only = false;
+    let mut initial_page = Page::Workspace;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--tray" => tray_only = true,
+            "--page" => {
+                if let Some(name) = args.next() {
+                    initial_page = match name.as_str() {
+                        "devices" => Page::Devices,
+                        "pair" => Page::Pair,
+                        "settings" => Page::Settings,
+                        "diagnostics" => Page::Diagnostics,
+                        _ => Page::Workspace,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    if tray_only {
+        tray::run_headless_tray();
+        return Ok(());
+    }
+
+    let start_hidden = std::env::var("HOPSCOT_HIDDEN").ok().as_deref() == Some("1");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_app_id("io.github.revanthlol.Hopscot")
             .with_title("Hopscot")
             .with_decorations(false)
             .with_transparent(true)
+            .with_visible(!start_hidden)
             .with_inner_size([1180.0, 760.0])
             .with_maximized(true)
             .with_min_inner_size([860.0, 600.0])
@@ -2973,6 +3115,6 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "io.github.revanthlol.Hopscot",
         options,
-        Box::new(|cc| Ok(Box::new(HopscotApp::new(cc)))),
+        Box::new(move |cc| Ok(Box::new(HopscotApp::new(cc, initial_page)))),
     )
 }
