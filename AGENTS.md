@@ -20,10 +20,10 @@ The local folder is ~/Documents/projects/hopscot.
 ## Build
 Linux (KDE), development:
     cargo build --locked --no-default-features \
-      --features gtk,libei_capture,libei_emulation,rdp_emulation
+      --features libei_capture,libei_emulation,rdp_emulation
 Linux (KDE), release:
     cargo build --release --locked --no-default-features \
-      --features gtk,libei_capture,libei_emulation,rdp_emulation
+      --features libei_capture,libei_emulation,rdp_emulation
 Windows (no GUI), development:
     cargo build --locked --no-default-features
 Windows (no GUI), release:
@@ -142,7 +142,7 @@ Hopscot-specific scope and commands above take precedence.
   libei, a RemoteDesktop portal fallback (rdp_emulation), or Windows SendInput.
   Destroy/terminate attempt to release held keys; this is not a hardware guarantee.
 - input-event owns shared scancodes and event types; reuse these translations.
-- lan-mouse-cli and lan-mouse-gtk are local frontends. src/capture.rs owns capture
+- lan-mouse-cli and hopscot-ui are local frontends. src/capture.rs owns capture
   lifecycle; connect.rs outgoing DTLS; listen.rs incoming authentication; crypto.rs
   certificate/fingerprint utilities. Do not change protocol or crypto without approval.
 

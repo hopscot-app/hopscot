@@ -8,14 +8,8 @@ use hopscot::{
 use input_capture::InputCaptureError;
 use input_emulation::InputEmulationError;
 use lan_mouse_cli::CliError;
-#[cfg(feature = "gtk")]
-use lan_mouse_gtk::GtkError;
 use lan_mouse_ipc::{IpcError, IpcListenerCreationError};
-use std::{
-    future::Future,
-    io,
-    process::{self, Child},
-};
+use std::{future::Future, io, process};
 use thiserror::Error;
 use tokio::task::LocalSet;
 
@@ -33,9 +27,6 @@ enum LanMouseError {
     Capture(#[from] InputCaptureError),
     #[error(transparent)]
     Emulation(#[from] InputEmulationError),
-    #[cfg(feature = "gtk")]
-    #[error(transparent)]
-    Gtk(#[from] GtkError),
     #[error(transparent)]
     Cli(#[from] CliError),
 }
@@ -69,41 +60,12 @@ fn run() -> Result<(), LanMouseError> {
             }
         },
         None => {
-            //  otherwise start the service as a child process and
-            //  run a frontend
-            #[cfg(feature = "gtk")]
-            {
-                // Only spawn a new daemon if one isn't already running
-                let mut service = if lan_mouse_ipc::is_service_running() {
-                    log::info!("daemon already running, connecting to existing instance");
-                    None
-                } else {
-                    Some(start_service()?)
-                };
-                let res = lan_mouse_gtk::run(config::local_commit());
-                if let Some(ref mut service) = service {
-                    #[cfg(unix)]
-                    {
-                        // on unix we give the service a chance to terminate gracefully
-                        let pid = service.id() as libc::pid_t;
-                        unsafe {
-                            libc::kill(pid, libc::SIGINT);
-                        }
-                        service.wait()?;
-                    }
-                    service.kill()?;
-                }
-                res?;
-            }
-            #[cfg(not(feature = "gtk"))]
-            {
-                // run daemon if gtk is diabled
-                match run_async(run_service(config)) {
-                    Err(LanMouseError::Service(ServiceError::IpcListen(
-                        IpcListenerCreationError::AlreadyRunning,
-                    ))) => log::info!("service already running!"),
-                    r => r?,
-                }
+            // run daemon when no subcommand is given (GUI lives in hopscot-ui)
+            match run_async(run_service(config)) {
+                Err(LanMouseError::Service(ServiceError::IpcListen(
+                    IpcListenerCreationError::AlreadyRunning,
+                ))) => log::info!("service already running!"),
+                r => r?,
             }
         }
     }
@@ -124,14 +86,6 @@ where
 
     // run async event loop
     Ok(runtime.block_on(LocalSet::new().run_until(f))?)
-}
-
-fn start_service() -> Result<Child, io::Error> {
-    let child = process::Command::new(std::env::current_exe()?)
-        .args(std::env::args().skip(1))
-        .arg("daemon")
-        .spawn()?;
-    Ok(child)
 }
 
 async fn run_service(config: Config) -> Result<(), ServiceError> {

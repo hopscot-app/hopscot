@@ -5,7 +5,6 @@ members = [
     "input-event",
     "lan-mouse-ipc",
     "lan-mouse-cli",
-    "lan-mouse-gtk",
     "lan-mouse-proto",
 ]
 
@@ -31,7 +30,6 @@ input-event = { path = "input-event", version = "0.4.0" }
 input-emulation = { path = "input-emulation", version = "0.4.0", default-features = false }
 input-capture = { path = "input-capture", version = "0.4.0", default-features = false }
 lan-mouse-cli = { path = "lan-mouse-cli", version = "0.3.0" }
-lan-mouse-gtk = { path = "lan-mouse-gtk", version = "0.3.0", optional = true }
 lan-mouse-ipc = { path = "lan-mouse-ipc", version = "0.3.0" }
 lan-mouse-proto = { path = "lan-mouse-proto", version = "0.3.0" }
 shadow-rs = { version = "1.2.0", features = ["metadata"] }
@@ -91,7 +89,6 @@ libc = "0.2.148"
 
 [features]
 default = [
-    "gtk",
     "layer_shell_capture",
     "x11_capture",
     "libei_capture",
@@ -100,8 +97,6 @@ default = [
     "rdp_emulation",
     "x11_emulation",
 ]
-gtk = ["dep:lan-mouse-gtk"]
-gtk_crossing_overlay = ["gtk", "lan-mouse-gtk/crossing_overlay"]
 layer_shell_capture = ["input-capture/layer_shell"]
 x11_capture = ["input-capture/x11"]
 libei_capture = ["input-event/libei", "input-capture/libei"]
@@ -112,9 +107,8 @@ rdp_emulation = ["input-emulation/remote_desktop_portal"]
 
 [package.metadata.bundle]
 name = "Hopscot"
-icon = ["target/icon.icns", "lan-mouse-gtk/resources/io.github.revanthlol.Hopscot.svg"]
+icon = ["target/icon.icns", "resources/io.github.revanthlol.Hopscot.svg"]
 identifier = "io.github.revanthlol.Hopscot"
-deb_depends = [ "libadwaita-1-0" ]
 resources = ["target/menubar-template.png"]
 
 [package.metadata.bundle.osx]
