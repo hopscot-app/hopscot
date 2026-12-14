@@ -57,14 +57,15 @@ fn animate(
     let (conn, screen_index) = x11rb::connect(None)?;
     let screen = &conn.setup().roots[screen_index];
     let root = screen.root;
-    let compositor = conn
-        .intern_atom(false, format!("_NET_WM_CM_S{screen_index}").as_bytes())?
-        .reply()?
-        .atom;
-    if std::env::var_os("WAYLAND_DISPLAY").is_none()
-        && conn.get_selection_owner(compositor)?.reply()?.owner == 0
-    {
-        return Ok(());
+    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+    if !wayland {
+        let compositor = conn
+            .intern_atom(false, format!("_NET_WM_CM_S{screen_index}").as_bytes())?
+            .reply()?
+            .atom;
+        if conn.get_selection_owner(compositor)?.reply()?.owner == 0 {
+            return Ok(());
+        }
     }
     let Some(visual) = screen
         .allowed_depths
@@ -106,14 +107,20 @@ fn animate(
                 bottom: i32::from(screen.height_in_pixels),
             }]
         });
-    let cursor = conn
-        .query_pointer(root)?
-        .reply()
-        .ok()
-        .map(|p| (i32::from(p.root_x), i32::from(p.root_y)));
-    let Some((display, point)) =
-        select_display(&monitors, edge, fraction, departing, landed, cursor)
-    else {
+    let Some((display, point)) = crossing_location(
+        &monitors,
+        edge,
+        fraction,
+        departing,
+        landed,
+        wayland,
+        || {
+            let pointer = conn.query_pointer(root).ok()?.reply().ok()?;
+            pointer
+                .same_screen
+                .then_some((i32::from(pointer.root_x), i32::from(pointer.root_y)))
+        },
+    ) else {
         return Ok(());
     };
     let reduced_motion = std::env::var_os("HOPSCOT_REDUCED_MOTION").is_some_and(|v| v == "1");
@@ -225,4 +232,70 @@ fn animate(
     }
     conn.destroy_window(window)?.check()?;
     Ok(())
+}
+
+fn crossing_location(
+    monitors: &[Monitor],
+    edge: Edge,
+    fraction: Option<u16>,
+    departing: bool,
+    landed: Option<(i32, i32)>,
+    wayland: bool,
+    query_pointer: impl FnOnce() -> Option<(i32, i32)>,
+) -> Option<(Monitor, (i32, i32))> {
+    // During portal capture XWayland can retain the pointer's last visible position.
+    let cursor = if departing && landed.is_none() && (!wayland || fraction.is_none()) {
+        query_pointer()
+    } else {
+        None
+    };
+    select_display(monitors, edge, fraction, departing, landed, cursor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wayland_departures_use_the_event_position_even_with_a_stale_pointer_at_the_edge() {
+        let monitors = [Monitor {
+            left: 0,
+            top: 0,
+            right: 101,
+            bottom: 101,
+        }];
+        for (edge, stale, first, second) in [
+            (Edge::Left, (0, 50), (2, 25), (2, 75)),
+            (Edge::Right, (100, 50), (98, 25), (98, 75)),
+            (Edge::Top, (50, 0), (25, 2), (75, 2)),
+            (Edge::Bottom, (50, 100), (25, 98), (75, 98)),
+        ] {
+            for (fraction, expected) in [(16_384, first), (49_151, second)] {
+                let (_, point) =
+                    crossing_location(&monitors, edge, Some(fraction), true, None, true, || {
+                        Some(stale)
+                    })
+                    .unwrap();
+                assert_eq!(point, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn native_x11_and_legacy_wayland_departures_can_use_the_pointer_sample() {
+        let monitors = [Monitor {
+            left: 0,
+            top: 0,
+            right: 101,
+            bottom: 101,
+        }];
+        for (wayland, fraction) in [(false, Some(16_384)), (true, None)] {
+            let (_, point) =
+                crossing_location(&monitors, Edge::Left, fraction, true, None, wayland, || {
+                    Some((0, 60))
+                })
+                .unwrap();
+            assert_eq!(point, (0, 60));
+        }
+    }
 }
