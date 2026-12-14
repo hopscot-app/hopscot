@@ -50,12 +50,12 @@ pub(crate) fn group(ui: &Ui, key: impl Hash + std::fmt::Debug) -> Option<std::ti
     let now = std::time::Instant::now();
     ui.ctx().data_mut(|data| {
         let shown = data.get_temp_mut_or_default::<Shown>(Id::unique("arrive-shown"));
-        if visible {
-            Some(*shown.sections.entry(id).or_insert(now))
-        } else {
-            shown.sections.remove(&id);
-            None
-        }
+        // Once revealed, a section stays settled when scrolling away and back.
+        shown
+            .sections
+            .get(&id)
+            .copied()
+            .or_else(|| visible.then(|| *shown.sections.entry(id).or_insert(now)))
     })
 }
 

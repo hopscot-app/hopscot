@@ -146,18 +146,84 @@ enum WindowAction {
 }
 
 /// Top-strip drag area (double-click maximizes/restores). Call before foreground controls.
-pub fn drag_strip(ui: &mut Ui, ctx: &egui::Context) {
+pub fn drag_strip(ui: &mut Ui, ctx: &egui::Context, _frame: &eframe::Frame) {
     let s = ctx.content_rect();
     let notch = notch_rect(ctx);
     let strip = Rect::from_min_max(
-        pos2(s.left() + 84.0, s.top()),
-        pos2((notch.left() - NOTCH_FLARE).max(s.left() + 84.0), s.top() + DRAG_STRIP_H),
+        pos2(
+            s.left() + 84.0,
+            s.top() + if maximized(ctx) { 0.0 } else { EDGE },
+        ),
+        pos2(
+            (notch.left() - NOTCH_FLARE).max(s.left() + 84.0),
+            s.top() + DRAG_STRIP_H,
+        ),
     );
     let resp = ui.interact(strip, Id::unique("titlebar-drag"), Sense::click_and_drag());
     if resp.double_clicked() {
         ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized(ctx)));
     } else if resp.drag_started_by(egui::PointerButton::Primary) {
+        #[cfg(target_os = "windows")]
+        if start_windows_drag(_frame) {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                ctx.data_mut(|data| data.insert_temp(Id::unique("titlebar-native-drag"), pos));
+                ctx.request_repaint();
+            }
+            return;
+        }
         ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn release_drag_button(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    // The native move loop owns button-up. End egui's drag before it handles more input.
+    if let Some(pos) = ctx.data_mut(|data| data.remove_temp(Id::unique("titlebar-native-drag"))) {
+        raw.events.insert(
+            0,
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: raw.modifiers,
+            },
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn start_windows_drag(frame: &eframe::Frame) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::{
+        Foundation::{HWND, POINT},
+        UI::{
+            Input::KeyboardAndMouse::ReleaseCapture,
+            WindowsAndMessaging::{GetCursorPos, HTCAPTION, PostMessageW, WM_NCLBUTTONDOWN},
+        },
+    };
+
+    let Ok(handle) = frame.window_handle() else {
+        return false;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return false;
+    };
+    let hwnd = handle.hwnd.get() as HWND;
+    let mut point = POINT { x: 0, y: 0 };
+    // SAFETY: called on the UI thread with a live handle to this frame's own HWND.
+    unsafe {
+        if GetCursorPos(&mut point) == 0 {
+            return false;
+        }
+        // winit 0.30 passes a pointer here. WM_NCLBUTTONDOWN expects two packed coordinates.
+        let screen_point = u32::from(point.x as u16) | (u32::from(point.y as u16) << 16);
+        ReleaseCapture();
+        PostMessageW(
+            hwnd,
+            WM_NCLBUTTONDOWN,
+            HTCAPTION as usize,
+            screen_point as isize,
+        ) != 0
     }
 }
 
@@ -256,5 +322,34 @@ fn resize_edges(ui: &mut Ui, ctx: &egui::Context) {
         if resp.drag_started_by(egui::PointerButton::Primary) {
             ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titlebar_drag_emits_a_single_native_move_command() {
+        let ctx = egui::Context::default();
+        let frame = eframe::Frame::_new_kittest();
+        let render = |events| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 650.0))),
+                events,
+                ..Default::default()
+            }, |ui| drag_strip(ui, &ctx, &frame));
+            output.textures_delta.clear();
+            output.viewport_output[&egui::ViewportId::ROOT].commands.iter()
+                .filter(|command| matches!(command, ViewportCommand::StartDrag)).count()
+        };
+        let pos = pos2(350.0, 20.0);
+        let press = egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE,
+        };
+        assert_eq!(render(vec![egui::Event::PointerMoved(pos)]), 0);
+        assert_eq!(render(vec![press]), 0);
+        assert_eq!(render(vec![egui::Event::PointerMoved(pos + vec2(30.0, 0.0))]), 1);
+        assert_eq!(render(vec![egui::Event::PointerMoved(pos + vec2(60.0, 0.0))]), 0);
     }
 }

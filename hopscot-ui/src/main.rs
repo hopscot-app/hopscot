@@ -8,6 +8,7 @@ mod file_transfer;
 mod titlebar;
 mod tray;
 mod tray_preview;
+mod wheel;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -134,13 +135,12 @@ struct HopscotApp {
     tray: Option<tray::TrayHandle>,
     close_mode: tray::CloseMode,
     quitting: bool,
+    wheel: wheel::Glide,
 }
 
 impl HopscotApp {
     fn new(cc: &eframe::CreationContext<'_>, initial_page: Page) -> Self {
         theme::install_fonts(&cc.egui_ctx);
-        cc.egui_ctx
-            .options_mut(|o| o.input_options.line_scroll_speed = 120.0);
         let palette = theme::Palette::hopscot(false);
         theme::install_style(&cc.egui_ctx, palette);
         let (request_tx, request_rx) = mpsc::channel();
@@ -214,6 +214,7 @@ impl HopscotApp {
             tray,
             close_mode,
             quitting: false,
+            wheel: wheel::Glide::default(),
         }
     }
 
@@ -2684,7 +2685,28 @@ impl eframe::App for HopscotApp {
         Color32::TRANSPARENT.to_normalized_gamma_f32()
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(target_os = "windows")]
+        titlebar::release_drag_button(ctx, raw);
+        if !raw.focused || theme::reduced_motion(ctx) {
+            self.wheel.stop();
+            return;
+        }
+        let viewport_height = raw
+            .screen_rect
+            .map_or_else(|| ctx.content_rect().height(), |r| r.height());
+        let time = raw
+            .time
+            .unwrap_or_else(|| ctx.input(|i| i.time) + f64::from(raw.predicted_dt));
+        if self
+            .wheel
+            .filter(&mut raw.events, time, raw.predicted_dt, viewport_height)
+        {
+            ctx.request_repaint();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let messages: Vec<_> = self.backend_rx.try_iter().collect();
         for message in messages {
@@ -2766,9 +2788,10 @@ impl eframe::App for HopscotApp {
             .corner_radius(window_radius)
             .stroke(window_stroke)
             .show(ui, |ui| {
-                titlebar::drag_strip(ui, &ctx);
+                titlebar::drag_strip(ui, &ctx, frame);
                 self.sidebar(ui);
                 if self.shown_page != self.page {
+                    self.wheel.stop();
                     self.shown_page = self.page;
                     self.page_changed_at = Some(now);
                 }
@@ -2867,6 +2890,7 @@ fn pair_card(
         contents.set_clip_rect(contents.clip_rect().intersect(body_rect));
         egui::ScrollArea::vertical()
             .id_salt(key)
+            .animated(!theme::reduced_motion(ui.ctx()))
             .max_height(body_rect.height())
             .auto_shrink([false, false])
             .show(&mut contents, body);
