@@ -3072,6 +3072,33 @@ fn position_index(position: Position) -> usize {
     }
 }
 
+fn ensure_daemon_running() {
+    if lan_mouse_ipc::is_service_running() {
+        return;
+    }
+    let daemon_name = if cfg!(windows) { "hopscot.exe" } else { "hopscot" };
+    let daemon_path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join(daemon_name)))
+        .filter(|candidate| candidate.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from(daemon_name));
+
+    let mut cmd = std::process::Command::new(daemon_path);
+    cmd.arg("daemon")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    if let Err(err) = cmd.spawn() {
+        eprintln!("hopscot-ui could not auto-start daemon: {err}");
+    }
+}
+
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let mut tray_only = false;
@@ -3094,10 +3121,12 @@ fn main() -> eframe::Result {
         }
     }
     if tray_only {
+        ensure_daemon_running();
         tray::run_headless_tray();
         return Ok(());
     }
 
+    ensure_daemon_running();
     let start_hidden = std::env::var("HOPSCOT_HIDDEN").ok().as_deref() == Some("1");
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

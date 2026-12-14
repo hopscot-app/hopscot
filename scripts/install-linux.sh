@@ -89,12 +89,24 @@ else
     exit 1
 fi
 
+ui_binary=""
+if [[ -x "$payload_dir/hopscot-ui" ]]; then
+    ui_binary="$payload_dir/hopscot-ui"
+elif [[ -x "$payload_dir/hopscot-ui/target/release/hopscot-ui" ]]; then
+    ui_binary="$payload_dir/hopscot-ui/target/release/hopscot-ui"
+fi
+
 desktop_src=$(find "$payload_dir" -maxdepth 2 -name 'io.github.revanthlol.Hopscot.desktop' | head -n1)
 icon_src=$(find "$payload_dir" -maxdepth 3 -name 'io.github.revanthlol.Hopscot.svg' | head -n1)
 license_src="$payload_dir/LICENSE"
 readme_src=$(find "$payload_dir" -maxdepth 2 -name 'README.md' | head -n1)
 
 install -Dm755 "$binary" "$HOME/.local/bin/hopscot"
+desktop_exec="$HOME/.local/bin/hopscot"
+if [[ -n "$ui_binary" ]]; then
+    install -Dm755 "$ui_binary" "$HOME/.local/bin/hopscot-ui"
+    desktop_exec="$HOME/.local/bin/hopscot-ui"
+fi
 if [[ -n "$icon_src" ]]; then
     install -Dm644 "$icon_src" "$HOME/.local/share/icons/hicolor/scalable/apps/io.github.revanthlol.Hopscot.svg"
 fi
@@ -107,7 +119,7 @@ fi
 
 if [[ -n "$desktop_src" ]]; then
     mkdir -p "$HOME/.local/share/applications"
-    python3 - "$desktop_src" "$HOME/.local/bin/hopscot" "$HOME/.local/share/applications/io.github.revanthlol.Hopscot.desktop" <<'PY'
+    python3 - "$desktop_src" "$desktop_exec" "$HOME/.local/share/applications/io.github.revanthlol.Hopscot.desktop" <<'PY'
 from pathlib import Path
 import sys
 source, binary, output = sys.argv[1:]

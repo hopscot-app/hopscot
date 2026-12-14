@@ -198,11 +198,13 @@ if ($FromSource) {
 }
 
 $exe = Join-Path $destination 'hopscot.exe'
+$uiExe = Join-Path $destination 'hopscot-ui.exe'
+$menuTarget = if (Test-Path $uiExe) { $uiExe } else { $exe }
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'Hopscot.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($menu)
-$shortcut.TargetPath = $exe
-if ($isConsoleBuild) {
+$shortcut.TargetPath = $menuTarget
+if ((-not (Test-Path $uiExe)) -and $isConsoleBuild) {
     $shortcut.Arguments = 'daemon'
 } else {
     $shortcut.Arguments = ''
