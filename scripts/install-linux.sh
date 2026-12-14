@@ -139,6 +139,34 @@ if command -v systemctl >/dev/null && systemctl --user show-environment >/dev/nu
     systemctl --user daemon-reload || true
 fi
 
+configure_firewall() {
+    if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+        if [ -t 0 ]; then
+            printf "Allow Hopscot LAN ports (4242/udp, 4242/tcp, 4243/udp) in ufw? [Y/n] "
+            read -r reply
+            case "$reply" in
+                [nN]*) echo "Skipped ufw rules. Run: sudo ufw allow 4242/udp && sudo ufw allow 4242/tcp && sudo ufw allow 4243/udp" ;;
+                *) sudo ufw allow 4242/udp comment 'Hopscot input' && sudo ufw allow 4242/tcp comment 'Hopscot file transfer' && sudo ufw allow 4243/udp comment 'Hopscot pairing' || true ;;
+            esac
+        else
+            echo "ufw is active; allow Hopscot ports if needed: sudo ufw allow 4242/udp && sudo ufw allow 4242/tcp && sudo ufw allow 4243/udp"
+        fi
+    elif command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+        if [ -t 0 ]; then
+            printf "Allow Hopscot LAN ports (4242/udp, 4242/tcp, 4243/udp) in firewalld? [Y/n] "
+            read -r reply
+            case "$reply" in
+                [nN]*) echo "Skipped firewalld rules. Run: sudo firewall-cmd --permanent --add-port=4242/udp --add-port=4242/tcp --add-port=4243/udp && sudo firewall-cmd --reload" ;;
+                *) sudo firewall-cmd --permanent --add-port=4242/udp --add-port=4242/tcp --add-port=4243/udp && sudo firewall-cmd --reload || true ;;
+            esac
+        else
+            echo "firewalld is active; allow Hopscot ports if needed: sudo firewall-cmd --permanent --add-port=4242/udp --add-port=4242/tcp --add-port=4243/udp && sudo firewall-cmd --reload"
+        fi
+    fi
+}
+
+configure_firewall
+
 echo "Installed $HOME/.local/bin/hopscot and user unit ~/.config/systemd/user/hopscot.service."
 echo "No autostart enabled. Existing configuration and pairing identity were preserved."
-echo "Launch GUI: $HOME/.local/bin/hopscot  (or allow UDP 4242 in ufw/firewalld if needed)."
+echo "Launch GUI: $HOME/.local/bin/hopscot"

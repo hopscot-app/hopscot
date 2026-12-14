@@ -143,39 +143,50 @@ function Install-FromReleaseBinary {
 }
 
 function Ensure-FirewallRule([string]$ExePath) {
-    $ruleName = 'Hopscot UDP 4242'
-    $existing = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-    if ($existing) {
-        Write-Host "Firewall rule '$ruleName' already exists."
+    $specs = @(
+        @{ Name = 'Hopscot UDP 4242'; Proto = 'UDP'; Port = 4242 },
+        @{ Name = 'Hopscot TCP 4242'; Proto = 'TCP'; Port = 4242 },
+        @{ Name = 'Hopscot UDP 4243'; Proto = 'UDP'; Port = 4243 }
+    )
+    $cmds = @()
+    foreach ($spec in $specs) {
+        $existing = Get-NetFirewallRule -DisplayName $spec.Name -ErrorAction SilentlyContinue
+        if ($existing) {
+            Write-Host "Firewall rule '$($spec.Name)' already exists."
+        } else {
+            $cmds += "New-NetFirewallRule -DisplayName '$($spec.Name)' -Direction Inbound -Action Allow -Protocol $($spec.Proto) -LocalPort $($spec.Port) -Program '$ExePath' -Profile Private,Domain -RemoteAddress LocalSubnet | Out-Null"
+        }
+    }
+    if ($cmds.Count -eq 0) {
         return
     }
-    $cmd = "New-NetFirewallRule -DisplayName '$ruleName' -Direction Inbound -Action Allow -Protocol UDP -LocalPort 4242 -Program '$ExePath' -Profile Private,Domain -RemoteAddress LocalSubnet | Out-Null"
+    $combined = $cmds -join '; '
     if (Test-IsAdmin) {
-        Invoke-Expression $cmd
-        Write-Host "Added Windows Firewall rule '$ruleName'."
+        Invoke-Expression $combined
+        Write-Host "Added Windows Firewall rules for Hopscot (UDP 4242/4243, TCP 4242)."
         return
     }
     if (-not [Environment]::UserInteractive) {
-        Write-Host "Non-interactive session; run this in Administrator PowerShell to allow UDP 4242:"
-        Write-Host "  $cmd"
+        Write-Host "Non-interactive session; run this in Administrator PowerShell to allow Hopscot ports:"
+        Write-Host "  $combined"
         return
     }
-    $reply = Read-Host 'Allow Hopscot UDP port 4242 through Windows Firewall for Private networks? (Y/n)'
+    $reply = Read-Host 'Allow Hopscot LAN ports (UDP 4242/4243, TCP 4242) through Windows Firewall for Private networks? (Y/n)'
     if ($reply -and $reply.Trim().ToLowerInvariant().StartsWith('n')) {
-        Write-Host "Skipped firewall rule. If peers cannot connect, run in Administrator PowerShell:"
-        Write-Host "  $cmd"
+        Write-Host "Skipped firewall rules. If peers cannot connect, run in Administrator PowerShell:"
+        Write-Host "  $combined"
         return
     }
     try {
-        $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-Command', $cmd)
+        $proc = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile', '-Command', $combined)
         if ($proc.ExitCode -eq 0) {
-            Write-Host "Added Windows Firewall rule '$ruleName'."
+            Write-Host "Added Windows Firewall rules for Hopscot (UDP 4242/4243, TCP 4242)."
         } else {
             Write-Warning "Firewall rule command returned exit code $($proc.ExitCode). You can add it manually from Admin PowerShell."
         }
     } catch {
-        Write-Warning "Could not elevate to add firewall rule. Run in Administrator PowerShell:"
-        Write-Host "  $cmd"
+        Write-Warning "Could not elevate to add firewall rules. Run in Administrator PowerShell:"
+        Write-Host "  $combined"
     }
 }
 
