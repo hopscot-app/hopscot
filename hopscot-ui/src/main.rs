@@ -7,7 +7,6 @@ mod design;
 mod file_transfer;
 mod titlebar;
 mod tray;
-mod tray_preview;
 mod wheel;
 mod window_state;
 mod workspace_preview;
@@ -30,12 +29,11 @@ use eframe::egui::{
 use hopscot_ui::{brand, theme, widgets};
 use lan_mouse_ipc::{
     ClientConfig, ClientHandle, ClientState, FrontendCapabilities, FrontendEvent, FrontendRequest,
-    Position, Status, TransferCommand,
+    Status, TransferCommand,
 };
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Page {
-    Workspace,
     Devices,
     Pair,
     Settings,
@@ -69,7 +67,6 @@ struct PairCode {
 
 #[derive(Clone)]
 enum DeviceConfirmation {
-    Remove(ClientHandle, ClientConfig),
     Revoke { name: String, fingerprint: String },
 }
 
@@ -91,22 +88,20 @@ struct HopscotApp {
     page_changed_at: Option<Instant>,
     devices: BTreeMap<ClientHandle, Device>,
     paused_outgoing: BTreeSet<ClientHandle>,
-    outgoing_pause_started: Option<Instant>,
     selected: Option<ClientHandle>,
-    hostname: String,
-    port: String,
-    ips: String,
+    live_devices: workspace_preview::live::LiveDevices,
     arrangement_draft: Option<(ClientHandle, arrangement::Placement, arrangement::Placement)>,
-    arrangement_drag: Option<arrangement::Drag>,
     crossing: Option<arrangement::Crossing>,
     arrangement_sent_at: Option<std::time::Instant>,
     message: Option<String>,
     toast_shown: Option<(String, Instant)>,
     capture_enabled: bool,
     emulation_enabled: bool,
+    release_bind: Option<Vec<String>>,
     listen_port: u16,
     port_draft: String,
     fingerprint: String,
+    copied_fp_until: Option<Instant>,
     authorized: Vec<(String, String)>,
     pair_code: Option<PairCode>,
     pairing_id: Option<u64>,
@@ -125,7 +120,8 @@ struct HopscotApp {
     authorization_name: String,
     light_theme: bool,
     crossing_design: design::Design,
-    clipboard: clipboard_fixture::ClipboardFixture,
+    effect_icons: workspace_preview::icons::IconCache,
+    clipboard: clipboard_fixture::ClipboardControls,
     clipboard_status: Option<clipboard_fixture::ClipboardState>,
     clipboard_error: Option<String>,
     clipboard_polled_at: Option<Instant>,
@@ -139,6 +135,7 @@ struct HopscotApp {
     quitting: bool,
     wheel: wheel::Glide,
     window_state: window_state::WindowState,
+    startup_window_fitted: bool,
 }
 
 impl HopscotApp {
@@ -175,22 +172,20 @@ impl HopscotApp {
             page_changed_at: None,
             devices: BTreeMap::new(),
             paused_outgoing: BTreeSet::new(),
-            outgoing_pause_started: None,
             selected: None,
-            hostname: String::new(),
-            port: lan_mouse_ipc::DEFAULT_PORT.to_string(),
-            ips: String::new(),
+            live_devices: Default::default(),
             arrangement_draft: None,
-            arrangement_drag: None,
             crossing: None,
             arrangement_sent_at: None,
             message: None,
             toast_shown: None,
             capture_enabled: false,
             emulation_enabled: false,
+            release_bind: None,
             listen_port: lan_mouse_ipc::DEFAULT_PORT,
             port_draft: lan_mouse_ipc::DEFAULT_PORT.to_string(),
             fingerprint: String::new(),
+            copied_fp_until: None,
             authorized: Vec::new(),
             pair_code: None,
             pairing_id: None,
@@ -209,7 +204,8 @@ impl HopscotApp {
             authorization_name: "Computer".into(),
             light_theme: true,
             crossing_design: design::Design::default(),
-            clipboard: clipboard_fixture::ClipboardFixture::default(),
+            effect_icons: Default::default(),
+            clipboard: clipboard_fixture::ClipboardControls::default(),
             clipboard_status: None,
             clipboard_error: None,
             clipboard_polled_at: None,
@@ -223,6 +219,7 @@ impl HopscotApp {
             quitting: false,
             wheel: wheel::Glide::default(),
             window_state,
+            startup_window_fitted: false,
         }
     }
 
@@ -245,18 +242,21 @@ impl HopscotApp {
             }
             BackendMessage::Disconnected => {
                 self.connected = false;
+                self.release_bind = None;
+                self.crossing_design.save_finished(None);
                 self.capabilities = FrontendCapabilities::default();
                 self.clipboard_status = None;
                 self.clipboard_error = None;
                 self.clipboard_polled_at = None;
                 self.file_transfer.reset_live_state();
                 self.paused_outgoing.clear();
-                self.outgoing_pause_started = None;
                 self.crossing = None;
                 self.device_confirmation = None;
                 self.adding_manual_peer = false;
                 self.pending_authorization = None;
                 self.arrangement_sent_at = None;
+                self.arrangement_draft = None;
+                self.live_devices.disconnected();
                 self.pairing_id = None;
                 self.pending_host_regenerate = None;
                 self.pairing_reply_by = None;
@@ -267,18 +267,21 @@ impl HopscotApp {
             }
             BackendMessage::Offline(error) => {
                 self.connected = false;
+                self.release_bind = None;
+                self.crossing_design.save_finished(None);
                 self.capabilities = FrontendCapabilities::default();
                 self.clipboard_status = None;
                 self.clipboard_error = None;
                 self.clipboard_polled_at = None;
                 self.file_transfer.reset_live_state();
                 self.paused_outgoing.clear();
-                self.outgoing_pause_started = None;
                 self.crossing = None;
                 self.device_confirmation = None;
                 self.adding_manual_peer = false;
                 self.pending_authorization = None;
                 self.arrangement_sent_at = None;
+                self.arrangement_draft = None;
+                self.live_devices.disconnected();
                 self.pairing_id = None;
                 self.pending_host_regenerate = None;
                 self.pairing_reply_by = None;
@@ -309,7 +312,37 @@ impl HopscotApp {
                 if capabilities.file_transfer {
                     self.request(FrontendRequest::GetTransferState);
                 }
+                if capabilities.input_settings {
+                    self.request(FrontendRequest::GetInputSettings);
+                }
             }
+            FrontendEvent::InputSettings {
+                release_bind,
+                crossing_effects,
+            } => match serde_json::from_value(crossing_effects) {
+                Ok(settings) => {
+                    self.release_bind = Some(release_bind);
+                    self.crossing_design.load(settings);
+                }
+                Err(error) => {
+                    self.message = Some(format!("Could not load crossing settings: {error}"))
+                }
+            },
+            FrontendEvent::CrossingSettingsSaved(result) => {
+                match result.and_then(|value| {
+                    serde_json::from_value(value).map_err(|error| error.to_string())
+                }) {
+                    Ok(settings) => {
+                        self.crossing_design.save_finished(Some(settings));
+                        self.message = Some("Crossing settings applied.".into());
+                    }
+                    Err(error) => {
+                        self.crossing_design.save_finished(None);
+                        self.message = Some(error);
+                    }
+                }
+            }
+            FrontendEvent::ClipboardTrust(trust) => self.live_devices.clipboard_trust = Some(trust),
             FrontendEvent::ClipboardStatus(result) => match result {
                 Ok(status) => {
                     self.clipboard_status = Some(status.into());
@@ -318,7 +351,7 @@ impl HopscotApp {
                 Err(error) => {
                     self.clipboard_error = Some(error);
                 }
-            }
+            },
             FrontendEvent::ManualPeerAdded(result) => {
                 self.adding_manual_peer = false;
                 match result {
@@ -360,10 +393,6 @@ impl HopscotApp {
             FrontendEvent::Deleted(handle) => {
                 self.devices.remove(&handle);
                 self.paused_outgoing.remove(&handle);
-                if matches!(&self.device_confirmation, Some(DeviceConfirmation::Remove(target, _)) if *target == handle)
-                {
-                    self.device_confirmation = None;
-                }
                 if self.selected == Some(handle) {
                     self.selected = self.devices.keys().next().copied();
                     if let Some(next) = self.selected {
@@ -470,17 +499,6 @@ impl HopscotApp {
 
     fn select_device(&mut self, handle: ClientHandle) {
         self.selected = Some(handle);
-        if let Some(device) = self.devices.get(&handle) {
-            self.hostname = device.config.hostname.clone().unwrap_or_default();
-            self.port = device.config.port.to_string();
-            self.ips = device
-                .config
-                .fix_ips
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ");
-        }
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -547,8 +565,7 @@ impl HopscotApp {
                 }
                 ui.add_space(10.0);
                 for (page, title, icon) in [
-                    (Page::Workspace, "Workspace", theme::glyph::MONITOR),
-                    (Page::Devices, "Devices", theme::glyph::USERS),
+                    (Page::Devices, "Devices", theme::glyph::MONITOR),
                     (Page::Settings, "Settings", theme::glyph::SETTINGS),
                     (Page::Diagnostics, "Diagnostics", theme::glyph::RADIO),
                 ] {
@@ -601,460 +618,10 @@ impl HopscotApp {
             });
     }
 
-    fn workspace(&mut self, ui: &mut egui::Ui) {
-        let palette = self.palette;
-        if let Some(sent_at) = self.arrangement_sent_at {
-            let timeout = Duration::from_secs(3);
-            if sent_at.elapsed() >= timeout {
-                self.arrangement_sent_at = None;
-                self.message = Some("The service did not confirm the layout.".into());
-            } else {
-                ui.ctx()
-                    .request_repaint_after(timeout.saturating_sub(sent_at.elapsed()));
-            }
-        }
-        if let Some(start) = self.outgoing_pause_started {
-            let awaiting_state = self.paused_outgoing.iter().any(|handle| {
-                self.devices
-                    .get(handle)
-                    .is_some_and(|device| device.state.active)
-            });
-            let remaining = Duration::from_secs(3).saturating_sub(start.elapsed());
-            if !awaiting_state || remaining.is_zero() {
-                self.outgoing_pause_started = None;
-            } else {
-                ui.ctx().request_repaint_after(remaining);
-            }
-        }
-        ui.label(
-            RichText::new("Workspace")
-                .font(theme::bold(24.0))
-                .color(palette.text()),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new("Arrange connected screens and control active input sharing.")
-                .font(theme::regular(13.0))
-                .color(palette.text_faint()),
-        );
-        ui.add_space(16.0);
-        self.incoming_offer_banner(ui);
-
-        let total = self.devices.len();
-        let active = self
-            .devices
-            .values()
-            .filter(|device| device.state.active)
-            .count();
-        let reachable = self
-            .devices
-            .values()
-            .filter(|device| device.state.alive)
-            .count();
-
-        arrive::card(ui, palette, "workspace-status", 0, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.vertical(|ui| {
-                    let service_label = if !self.connected {
-                        "Service offline"
-                    } else if self.capture_enabled && self.emulation_enabled {
-                        "Sharing & receiving ready"
-                    } else if self.capture_enabled {
-                        "Input capture ready"
-                    } else if self.emulation_enabled {
-                        "Remote emulation ready"
-                    } else {
-                        "Service connected"
-                    };
-                    ui.label(
-                        RichText::new(service_label)
-                            .font(theme::semibold(15.0))
-                            .color(palette.text()),
-                    );
-                    ui.label(
-                        RichText::new(format!(
-                            "{reachable} reachable · {active} enabled · {total} paired"
-                        ))
-                        .font(theme::regular(12.0))
-                        .color(palette.text_dim()),
-                    );
-                });
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if !self.paused_outgoing.is_empty() {
-                        let pausing = self.outgoing_pause_started.is_some();
-                        let label = if pausing {
-                            "Pausing…"
-                        } else {
-                            "Resume sharing"
-                        };
-                        if ui
-                            .add_enabled_ui(self.connected && !pausing, |ui| {
-                                widgets::pill(ui, label, None, true, palette)
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            let targets = resume_targets(&self.devices, &self.paused_outgoing);
-                            self.paused_outgoing.retain(|handle| {
-                                self.devices
-                                    .get(handle)
-                                    .is_some_and(|device| !device.state.active)
-                            });
-                            for handle in targets {
-                                self.request(FrontendRequest::Activate(handle, true));
-                                self.paused_outgoing.remove(&handle);
-                            }
-                            if !self.paused_outgoing.is_empty() {
-                                self.message = Some(
-                                    "Some devices are still paused because their edges are occupied."
-                                        .into(),
-                                );
-                            }
-                        }
-                    } else if active > 0
-                        && ui
-                            .add_enabled_ui(self.connected, |ui| {
-                                widgets::pill(ui, "Pause sharing", None, false, palette)
-                            })
-                            .inner
-                            .clicked()
-                    {
-                        let active_handles: Vec<_> = self
-                            .devices
-                            .iter()
-                            .filter_map(|(&handle, device)| device.state.active.then_some(handle))
-                            .collect();
-                        self.paused_outgoing.extend(active_handles.iter().copied());
-                        self.outgoing_pause_started = Some(Instant::now());
-                        ui.ctx().request_repaint_after(Duration::from_secs(3));
-                        for handle in active_handles {
-                            self.request(FrontendRequest::Activate(handle, false));
-                        }
-                    }
-                    if widgets::chip(
-                        ui,
-                        "Multi-monitor preview",
-                        self.multi_monitor_preview,
-                        palette,
-                    )
-                    .clicked()
-                    {
-                        self.multi_monitor_preview = !self.multi_monitor_preview;
-                    }
-                });
-            });
-        });
-
-        ui.add_space(14.0);
-
-        arrive::card(ui, palette, "arrangement", 1, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Screen arrangement")
-                        .font(theme::bold(17.0))
-                        .color(palette.text()),
-                );
-                if self.arrangement_draft.is_some() {
-                    ui.label(
-                        RichText::new("• Unsaved draft")
-                            .font(theme::semibold(12.0))
-                            .color(palette.accent),
-                    );
-                }
-            });
-            ui.label(
-                RichText::new("Drag a peer tile to an edge, use arrow keys when selected, or edit controls below.")
-                    .font(theme::regular(12.0))
-                    .color(palette.text_dim()),
-            );
-            if self.connected && !self.capabilities.alignment_offsets {
-                ui.label(
-                    RichText::new("Alignment offsets require the matching Hopscot service.")
-                        .font(theme::regular(11.5))
-                        .color(palette.text_faint()),
-                );
-            }
-            ui.add_space(8.0);
-
-            let local_resolution = ui.ctx().input(|i| i.viewport().monitor_size).map_or(
-                arrangement::Resolution::default(),
-                |size| {
-                    let ppp = ui.ctx().pixels_per_point();
-                    arrangement::Resolution {
-                        width: (size.x * ppp).round().max(640.0) as u32,
-                        height: (size.y * ppp).round().max(480.0) as u32,
-                    }
-                },
-            );
-            let local_ip = format!("Port {}", self.listen_port);
-            let connected_devices: Vec<(ClientHandle, &Device)> = self
-                .devices
-                .iter()
-                .map(|(&handle, device)| (handle, device))
-                .collect();
-            let peer_ips: Vec<String> = connected_devices
-                .iter()
-                .map(|(_, device)| {
-                    device
-                        .state
-                        .active_addr
-                        .map(|addr| addr.ip().to_string())
-                        .or_else(|| device.config.fix_ips.first().map(ToString::to_string))
-                        .or_else(|| device.state.ips.iter().next().map(ToString::to_string))
-                        .unwrap_or_else(|| "No IP".to_string())
-                })
-                .collect();
-            let screens: Vec<_> = connected_devices
-                .iter()
-                .enumerate()
-                .map(|(idx, &(handle, device))| {
-                    let placement = self
-                        .arrangement_draft
-                        .filter(|draft| draft.0 == handle)
-                        .map_or_else(|| Self::placement(device), |draft| draft.2);
-                    let (status, kind) = if device.state.alive {
-                        ("Reachable", arrangement::TileKind::Reachable)
-                    } else if device.state.active {
-                        ("Enabled", arrangement::TileKind::Enabled)
-                    } else {
-                        ("Paused", arrangement::TileKind::Paused)
-                    };
-                    let resolution = self
-                        .peer_resolutions
-                        .get(&handle)
-                        .copied()
-                        .unwrap_or_default();
-                    arrangement::Screen {
-                        handle,
-                        index: idx + 2,
-                        placement,
-                        kind,
-                        resolution,
-                        name: device
-                            .config
-                            .hostname
-                            .as_deref()
-                            .unwrap_or("Unnamed device"),
-                        ip: &peer_ips[idx],
-                        status,
-                    }
-                })
-                .collect();
-            let editable = self.connected
-                && self.arrangement_sent_at.is_none()
-                && self
-                    .arrangement_draft
-                    .is_none_or(|draft| Some(draft.0) == self.selected);
-            let (selected, edited) = arrangement::show(
-                ui,
-                palette,
-                "This computer",
-                &local_ip,
-                local_resolution,
-                &screens,
-                self.selected,
-                editable,
-                self.multi_monitor_preview,
-                &mut self.arrangement_drag,
-                self.crossing,
-            );
-            if let Some(handle) = selected {
-                self.select_device(handle);
-            }
-            if let Some((handle, placement)) = edited {
-                self.stage_placement(handle, placement);
-            }
-
-            ui.add_space(10.0);
-            if self.devices.is_empty() && self.arrangement_draft.is_none() {
-                if ui.button("Pair a device").clicked() {
-                    self.page = Page::Pair;
-                }
-                return;
-            }
-            let mut selected = self.selected;
-            ui.horizontal_wrapped(|ui| {
-                for (&handle, device) in &self.devices {
-                    let name = device
-                        .config
-                        .hostname
-                        .as_deref()
-                        .unwrap_or("Unnamed device");
-                    if widgets::device_choice(ui, name, selected == Some(handle)).clicked() {
-                        selected = Some(handle);
-                    }
-                }
-            });
-            if let Some(handle) = selected.filter(|handle| Some(*handle) != self.selected) {
-                self.select_device(handle);
-            }
-            if let Some(handle) = self.selected {
-                let draft = self.arrangement_draft.filter(|draft| draft.0 == handle);
-                if let Some(device) = self.devices.get(&handle) {
-                    let mut placement =
-                        draft.map_or_else(|| Self::placement(device), |draft| draft.2);
-                    let before = placement;
-                    let can_edit = self.connected
-                        && self.arrangement_sent_at.is_none()
-                        && self.arrangement_draft.is_none_or(|draft| draft.0 == handle);
-                    let sharing = device.state.active;
-                    ui.add_enabled_ui(can_edit, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label("Edge");
-                            egui::ComboBox::from_id_salt("arrangement-edge")
-                                .selected_text(position_name(position_index(placement.edge)))
-                                .show_ui(ui, |ui| {
-                                    for edge in [
-                                        Position::Left,
-                                        Position::Right,
-                                        Position::Top,
-                                        Position::Bottom,
-                                    ] {
-                                        ui.selectable_value(
-                                            &mut placement.edge,
-                                            edge,
-                                            position_name(position_index(edge)),
-                                        );
-                                    }
-                                });
-                            ui.add_enabled_ui(self.capabilities.alignment_offsets, |ui| {
-                                widgets::slider(
-                                    ui,
-                                    &mut placement.offset,
-                                    -1.0..=1.0,
-                                    "Alignment",
-                                    palette,
-                                );
-                                ui.label(
-                                    RichText::new(format!("{:+.0}%", placement.offset * 100.0))
-                                        .font(theme::regular(12.0))
-                                        .color(palette.text_dim()),
-                                );
-                                if ui.button("Center").clicked() {
-                                    placement.offset = 0.0;
-                                }
-                            });
-                        });
-                    });
-                    if placement != before {
-                        self.stage_placement(handle, placement);
-                    }
-                    ui.add_space(6.0);
-                    let current_res = self
-                        .peer_resolutions
-                        .get(&handle)
-                        .copied()
-                        .unwrap_or_default();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new("Display size (preview)")
-                                .font(theme::regular(12.0))
-                                .color(palette.text_dim()),
-                        );
-                        for (label, w, h) in [
-                            ("1280×720", 1280, 720),
-                            ("1920×1080", 1920, 1080),
-                            ("1920×1200", 1920, 1200),
-                            ("2560×1440", 2560, 1440),
-                            ("3840×2160", 3840, 2160),
-                        ] {
-                            let res = arrangement::Resolution {
-                                width: w,
-                                height: h,
-                            };
-                            if widgets::chip(ui, label, current_res == res, palette).clicked() {
-                                self.peer_resolutions.insert(handle, res);
-                            }
-                        }
-                    });
-                    if !sharing
-                        && self.connected
-                        && ui.button("Enable sharing for selected device").clicked()
-                    {
-                        self.request(FrontendRequest::Activate(handle, true));
-                    }
-                }
-            }
-            if let Some((handle, original, placement)) = self.arrangement_draft {
-                let unavailable = self
-                    .devices
-                    .get(&handle)
-                    .is_none_or(|device| Self::placement(device) != original);
-                let occupied = self
-                    .devices
-                    .iter()
-                    .any(|(&other, device)| other != handle && device.config.pos == placement.edge);
-                if self.arrangement_sent_at.is_some() {
-                    ui.label("Applying layout…");
-                } else if unavailable {
-                    ui.label("This device or its layout changed. Revert the draft to load the current layout.");
-                } else if occupied {
-                    ui.label("That edge already has a device. Choose a free edge.");
-                } else {
-                    ui.label("Unsaved layout change");
-                }
-                ui.horizontal(|ui| {
-                    let apply_ready = self.connected
-                        && self.arrangement_sent_at.is_none()
-                        && !unavailable
-                        && !occupied
-                        && (self.capabilities.alignment_offsets
-                            || placement.offset == original.offset);
-                    if ui
-                        .add_enabled_ui(apply_ready, |ui| {
-                            widgets::pill(ui, "Apply", None, true, palette)
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        if placement.edge != original.edge {
-                            self.request(FrontendRequest::UpdatePosition(handle, placement.edge));
-                        }
-                        if placement.offset != original.offset {
-                            self.request(FrontendRequest::UpdateOffset(handle, placement.offset));
-                        }
-                        self.arrangement_sent_at = Some(std::time::Instant::now());
-                        ui.ctx().request_repaint_after(Duration::from_secs(3));
-                    }
-                    if ui
-                        .add_enabled_ui(self.arrangement_sent_at.is_none(), |ui| {
-                            widgets::pill(ui, "Reset", None, false, palette)
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        self.arrangement_draft = None;
-                    }
-                });
-            }
-        });
-    }
-
     fn placement(device: &Device) -> arrangement::Placement {
         arrangement::Placement {
             edge: device.config.pos,
             offset: device.config.offset,
-        }
-    }
-
-    fn stage_placement(&mut self, handle: ClientHandle, mut placement: arrangement::Placement) {
-        if self
-            .arrangement_draft
-            .is_some_and(|draft| draft.0 != handle)
-        {
-            return;
-        }
-        if let Some(device) = self.devices.get(&handle) {
-            let original = self
-                .arrangement_draft
-                .map_or_else(|| Self::placement(device), |draft| draft.1);
-            if !self.capabilities.alignment_offsets {
-                placement.offset = original.offset;
-            }
-            self.arrangement_draft =
-                (original != placement).then_some((handle, original, placement));
         }
     }
 
@@ -1153,6 +720,7 @@ impl HopscotApp {
             });
         ui.add_space(14.0);
         if view_clicked {
+            self.live_devices.focus_transfers = true;
             if self.selected.is_none()
                 && let Some(&first) = self.devices.keys().next()
             {
@@ -1168,256 +736,6 @@ impl HopscotApp {
             };
             self.request(FrontendRequest::FileTransfer(cmd));
         }
-    }
-
-    fn devices_page(&mut self, ui: &mut egui::Ui) {
-        let p = self.palette;
-        ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new("Devices")
-                        .font(theme::bold(24.0))
-                        .color(p.text()),
-                );
-                ui.label(
-                    RichText::new("Manage paired computers, input sharing, and per-device sync.")
-                        .font(theme::regular(13.0))
-                        .color(p.text_faint()),
-                );
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if widgets::pill(ui, "Pair a device", Some(theme::glyph::LINK), true, p).clicked()
-                {
-                    self.page = Page::Pair;
-                }
-            });
-        });
-        ui.add_space(16.0);
-        self.incoming_offer_banner(ui);
-        if self.devices.is_empty() {
-            arrive::card(ui, p, "devices-empty", 0, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new("No configured devices")
-                        .font(theme::bold(17.0))
-                        .color(p.text()),
-                );
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new("Pair another computer with a 2-minute code to share your keyboard and mouse.")
-                        .font(theme::regular(12.5))
-                        .color(p.text_dim()),
-                );
-                ui.add_space(12.0);
-                if widgets::pill(ui, "Pair a device", Some(theme::glyph::LINK), true, p).clicked()
-                {
-                    self.page = Page::Pair;
-                }
-            });
-            return;
-        }
-        ui.horizontal_wrapped(|ui| {
-            let mut selected = self.selected;
-            let since = arrive::group(ui, "paired-device-row");
-            for (seq, (&handle, device)) in self.devices.iter().enumerate() {
-                let name = device
-                    .config
-                    .hostname
-                    .as_deref()
-                    .unwrap_or("Unnamed device");
-                arrive::item(ui, since, seq, |ui| {
-                    if widgets::device_choice(ui, name, selected == Some(handle)).clicked() {
-                        selected = Some(handle);
-                    }
-                });
-            }
-            if let Some(handle) = selected.filter(|handle| Some(*handle) != self.selected) {
-                self.select_device(handle);
-            }
-        });
-        ui.add_space(14.0);
-        if let Some(handle) = self.selected {
-            self.device_detail(ui, handle);
-        }
-    }
-
-    fn device_detail(&mut self, ui: &mut egui::Ui, handle: ClientHandle) {
-        let p = self.palette;
-        let Some(device) = self.devices.get(&handle) else {
-            return;
-        };
-        let active = device.state.active;
-        let alive = device.state.alive;
-        let peer_addr = Self::peer_addr(device);
-        let saved = device.config.clone();
-        arrive::card(ui, p, "device-details", 0, |ui| {
-            let name = saved.hostname.as_deref().unwrap_or("Device settings");
-            ui.add(
-                egui::Label::new(RichText::new(name).font(theme::bold(18.0)).color(p.text()))
-                    .truncate(),
-            )
-            .on_hover_text(name);
-            ui.label(
-                RichText::new(if alive {
-                    "Available on the network"
-                } else {
-                    "Waiting for this device"
-                })
-                .font(theme::regular(12.0))
-                .color(p.text_dim()),
-            );
-            ui.horizontal_wrapped(|ui| {
-                let mut sharing = active;
-                let response = ui.add_enabled_ui(self.connected, |ui| {
-                    widgets::switch(ui, &mut sharing, "Sharing", p)
-                });
-                if response.inner.changed() {
-                    self.request(FrontendRequest::Activate(handle, sharing));
-                }
-                ui.label(
-                    RichText::new(if active {
-                        "Input sharing enabled"
-                    } else {
-                        "Input sharing paused"
-                    })
-                    .font(theme::regular(12.0))
-                    .color(p.text_dim()),
-                );
-            });
-            ui.add_space(18.0);
-            ui.label(
-                RichText::new("DEVICE")
-                    .font(theme::semibold(10.0))
-                    .color(p.text_faint()),
-            );
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Name")
-                            .font(theme::regular(11.0))
-                            .color(p.text_dim()),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.hostname)
-                            .hint_text("Computer name")
-                            .desired_width(230.0),
-                    );
-                });
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Port")
-                            .font(theme::regular(11.0))
-                            .color(p.text_dim()),
-                    );
-                    ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(90.0));
-                });
-            });
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new("IP addresses (comma separated, optional when using a hostname)")
-                    .font(theme::regular(11.0))
-                    .color(p.text_dim()),
-            );
-            ui.add(
-                egui::TextEdit::singleline(&mut self.ips)
-                    .hint_text("192.168.1.20")
-                    .desired_width(f32::INFINITY),
-            );
-            ui.add_space(14.0);
-            if self.capabilities.clipboard_sync {
-                if self
-                    .clipboard_polled_at
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(1500))
-                {
-                    self.request(FrontendRequest::GetClipboardStatus);
-                    self.clipboard_polled_at = Some(Instant::now());
-                }
-                ui.ctx().request_repaint_after(Duration::from_millis(1500));
-                let action = self.clipboard.show_live(
-                    ui,
-                    handle,
-                    peer_addr,
-                    &self.authorized,
-                    self.clipboard_status,
-                    self.clipboard_error.as_deref(),
-                    self.connected,
-                    p,
-                );
-                match action {
-                    Some(clipboard_fixture::ClipboardAction::Enable(fp, addr)) => {
-                        self.request(FrontendRequest::SetClipboardPeer(Some((fp, addr))));
-                    }
-                    Some(clipboard_fixture::ClipboardAction::Disable) => {
-                        self.request(FrontendRequest::SetClipboardPeer(None));
-                    }
-                    None => {}
-                }
-            } else {
-                self.clipboard.show(ui, handle, alive, active, p);
-            }
-            ui.add_space(14.0);
-            if let Some(cmd) = self.file_transfer.show(
-                ui,
-                file_transfer::FileTransferTarget {
-                    handle,
-                    peer_addr,
-                    authorized: &self.authorized,
-                    listen_port: self.listen_port,
-                    connected: self.connected,
-                    capable: self.capabilities.file_transfer,
-                },
-                p,
-            ) {
-                self.request(FrontendRequest::FileTransfer(cmd));
-            }
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                if widgets::pill(ui, "Save device", Some(theme::glyph::CHECK), true, p).clicked() {
-                    self.save_device(handle);
-                }
-                if ui
-                    .add_enabled(self.connected, egui::Button::new("Remove device"))
-                    .clicked()
-                {
-                    self.device_confirmation = Some(DeviceConfirmation::Remove(handle, saved));
-                }
-            });
-        });
-    }
-
-    fn save_device(&mut self, handle: ClientHandle) {
-        let Ok(port) = self.port.parse::<u16>() else {
-            self.message = Some("Port must be between 1 and 65535.".into());
-            return;
-        };
-        if port == 0 {
-            self.message = Some("Port must be between 1 and 65535.".into());
-            return;
-        }
-        let mut ips = Vec::new();
-        for value in self
-            .ips
-            .split(',')
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
-            match value.parse::<IpAddr>() {
-                Ok(ip) => ips.push(ip),
-                Err(_) => {
-                    self.message = Some(format!("Invalid IP address: {value}"));
-                    return;
-                }
-            }
-        }
-        self.request(FrontendRequest::UpdateHostname(
-            handle,
-            Some(self.hostname.trim().to_owned()).filter(|name| !name.is_empty()),
-        ));
-        self.request(FrontendRequest::UpdatePort(handle, port));
-        self.request(FrontendRequest::UpdateFixIps(handle, ips));
-        self.request(FrontendRequest::SaveConfiguration);
-        self.message = Some("Device settings saved.".into());
     }
 
     fn pair_page(&mut self, ui: &mut egui::Ui) {
@@ -2064,158 +1382,370 @@ impl HopscotApp {
     }
 
     fn settings_page(&mut self, ui: &mut egui::Ui) {
+        use workspace_preview::icons::{IconKind, settings_icon};
+        use workspace_preview::settings::{
+            action_pill, fingerprint_well, fixed_label, inset_box, key_plus, keycap, meta_keycap,
+            port_stepper, section_heading, theme_segmented_pill, vertical_divider,
+        };
+
         let p = self.palette;
+        if let Some(until) = self.copied_fp_until {
+            let now = Instant::now();
+            if now >= until {
+                self.copied_fp_until = None;
+            } else {
+                ui.ctx().request_repaint_after(until - now);
+            }
+        }
+
         ui.label(
             RichText::new("Settings")
                 .font(theme::bold(24.0))
                 .color(p.text()),
         );
-        ui.add_space(14.0);
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Adjust appearance, pairing, recovery, and window behavior.")
+                .font(theme::regular(13.0))
+                .color(p.text_dim()),
+        );
+        ui.add_space(16.0);
+
         arrive::card(ui, p, "settings-appearance", 0, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("Appearance")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
-            );
-            ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
-                let dark = widgets::chip(ui, "Dark", !self.light_theme, p);
-                let light = widgets::chip(ui, "Light", self.light_theme, p);
-                if dark.clicked() || light.clicked() {
-                    self.light_theme = light.clicked();
+                ui.spacing_mut().item_spacing = egui::vec2(14.0, 8.0);
+                self.effect_icons
+                    .draw(ui, settings_icon!("appearance"), 30.0, p.text_dim());
+                ui.label(
+                    RichText::new("Appearance")
+                        .font(theme::bold(16.5))
+                        .color(p.text()),
+                );
+                ui.add_space(6.0);
+                if let Some(next) =
+                    theme_segmented_pill(ui, self.light_theme, p, &mut self.effect_icons)
+                {
+                    self.light_theme = next;
                     ui.ctx().request_repaint();
                 }
+                vertical_divider(ui, 22.0, p);
                 let mut reduced = theme::reduced_motion(ui.ctx());
-                if ui
-                    .checkbox(&mut reduced, "Reduce interface motion")
-                    .changed()
-                {
+                if widgets::checkbox(ui, &mut reduced, "Reduce interface motion", p).changed() {
                     theme::set_reduced_motion(ui.ctx(), reduced);
                 }
             });
         });
         ui.add_space(14.0);
-        arrive::card(ui, p, "settings-computer", 0, |ui| {
+
+        arrive::card(ui, p, "settings-computer", 1, |ui| {
+            let label_w = 158.0;
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("This computer")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
+            section_heading(
+                ui,
+                |ui| {
+                    self.effect_icons
+                        .draw(ui, settings_icon!("this-computer"), 30.0, p.text_dim())
+                },
+                "This computer",
+                None,
+                p,
             );
             ui.add_space(12.0);
-            ui.label(
-                RichText::new("Input port")
-                    .font(theme::regular(11.0))
-                    .color(p.text_dim()),
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 36.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    fixed_label(ui, "Input port", label_w, p);
+                    port_stepper(ui, &mut self.port_draft, p);
+                    ui.add_space(4.0);
+                    let dirty = self.port_draft.trim() != self.listen_port.to_string();
+                    if self
+                        .effect_icons
+                        .pill_svg(ui, "Apply port", settings_icon!("apply"), true, p)
+                        .clicked()
+                    {
+                        match self.port_draft.trim().parse::<u16>() {
+                            Ok(port) if port > 0 => self.request(FrontendRequest::ChangePort(port)),
+                            _ => self.message = Some("Choose a port from 1 to 65535.".into()),
+                        }
+                    }
+                    if dirty {
+                        ui.label(
+                            RichText::new("Unsaved")
+                                .font(theme::regular(12.0))
+                                .color(p.text_dim()),
+                        );
+                    }
+                },
             );
+
+            ui.add_space(10.0);
+
+            ui.allocate_ui_with_layout(
+                egui::vec2(ui.available_width(), 36.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    fixed_label(ui, "Public key fingerprint", label_w, p);
+                    if self.fingerprint.is_empty() {
+                        ui.label(
+                            RichText::new("Waiting for service…")
+                                .font(theme::regular(13.0))
+                                .color(p.text_dim()),
+                        );
+                    } else {
+                        let copy_w = 104.0;
+                        let well_w = (ui.available_width() - copy_w - 12.0).max(160.0);
+                        fingerprint_well(ui, &self.fingerprint, well_w, p);
+
+                        let copied = self
+                            .copied_fp_until
+                            .is_some_and(|until| Instant::now() < until);
+                        let clicked = if copied {
+                            action_pill(ui, "Copied", Some(theme::glyph::CHECK), false, p).clicked()
+                        } else {
+                            self.effect_icons
+                                .pill_svg(ui, "Copy", settings_icon!("copy"), false, p)
+                                .clicked()
+                        };
+                        if clicked {
+                            ui.ctx().copy_text(self.fingerprint.clone());
+                            self.copied_fp_until = Some(Instant::now() + Duration::from_secs(2));
+                        }
+                    }
+                },
+            );
+        });
+        ui.add_space(14.0);
+
+        arrive::card(ui, p, "settings-authorized", 2, |ui| {
+            ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.port_draft).desired_width(120.0));
-                if widgets::pill(ui, "Apply port", None, true, p).clicked() {
-                    match self.port_draft.parse::<u16>() {
-                        Ok(port) if port > 0 => self.request(FrontendRequest::ChangePort(port)),
-                        _ => self.message = Some("Choose a port from 1 to 65535.".into()),
+                section_heading(
+                    ui,
+                    |ui| {
+                        self.effect_icons.draw(
+                            ui,
+                            settings_icon!("authorized-computers"),
+                            30.0,
+                            p.text_dim(),
+                        )
+                    },
+                    "Authorized computers",
+                    Some("Computers allowed to connect and share input with this device."),
+                    p,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_enabled_ui(self.connected, |ui| {
+                            self.effect_icons.pill_svg(
+                                ui,
+                                "Trust by fingerprint",
+                                settings_icon!("fingerprint"),
+                                false,
+                                p,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.pending_authorization = Some(Authorization::Manual(String::new()));
+                        self.authorization_name.clear();
+                    }
+                });
+            });
+
+            ui.add_space(12.0);
+            if self.authorized.is_empty() {
+                inset_box(ui, p, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new("No computers paired yet.")
+                            .font(theme::regular(12.5))
+                            .color(p.text_dim()),
+                    );
+                });
+            } else {
+                let entries = self.authorized.clone();
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 8.0;
+                    for (fingerprint, name) in entries {
+                        inset_box(ui, p, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
+                                let os_icon = IconKind::from_os_label(&name);
+                                self.effect_icons.draw(ui, os_icon, 28.0, p.text_dim());
+
+                                ui.vertical(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(
+                                        RichText::new(&name)
+                                            .font(theme::semibold(13.5))
+                                            .color(p.text()),
+                                    );
+                                    ui.label(
+                                        RichText::new(&fingerprint)
+                                            .font(egui::FontId::monospace(11.5))
+                                            .color(p.text_dim()),
+                                    );
+                                });
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui
+                                            .add_enabled_ui(self.connected, |ui| {
+                                                self.effect_icons.pill_svg(
+                                                    ui,
+                                                    "Revoke",
+                                                    settings_icon!("revoke"),
+                                                    false,
+                                                    p,
+                                                )
+                                            })
+                                            .inner
+                                            .clicked()
+                                        {
+                                            self.device_confirmation =
+                                                Some(DeviceConfirmation::Revoke {
+                                                    name,
+                                                    fingerprint: fingerprint.clone(),
+                                                });
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                    }
+                });
+            }
+        });
+        ui.add_space(14.0);
+
+        arrive::card(ui, p, "settings-input-recovery", 3, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_heading(
+                ui,
+                |ui| {
+                    self.effect_icons
+                        .draw(ui, settings_icon!("input-recovery"), 30.0, p.text_dim())
+                },
+                "Input recovery",
+                Some("Release the input capture if it gets stuck or isn't working."),
+                p,
+            );
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                self.effect_icons
+                    .draw(ui, settings_icon!("keyboard"), 26.0, p.text_dim());
+                ui.label(
+                    RichText::new("Release shortcut")
+                        .font(theme::regular(13.0))
+                        .color(p.text_dim()),
+                );
+                ui.add_space(4.0);
+                match self.release_bind.as_deref() {
+                    Some([]) => {
+                        ui.label(
+                            RichText::new("No shortcut configured")
+                                .font(theme::regular(13.0))
+                                .color(p.text_dim()),
+                        );
+                    }
+                    Some(keys) => {
+                        for (i, key) in keys.iter().enumerate() {
+                            if i > 0 {
+                                key_plus(ui, p);
+                            }
+                            match key.as_str() {
+                                "KeyLeftMeta" | "KeyRightMeta" => {
+                                    meta_keycap(ui, &mut self.effect_icons, p);
+                                }
+                                "KeyLeftCtrl" => keycap(ui, "Left Ctrl", p),
+                                "KeyLeftShift" => keycap(ui, "Left Shift", p),
+                                "KeyLeftAlt" => keycap(ui, "Left Alt", p),
+                                "KeyRightCtrl" => keycap(ui, "Right Ctrl", p),
+                                "KeyRightShift" => keycap(ui, "Right Shift", p),
+                                "KeyRightAlt" => keycap(ui, "Right Alt", p),
+                                other => keycap(ui, other.strip_prefix("Key").unwrap_or(other), p),
+                            }
+                        }
+                    }
+                    None => {
+                        ui.label(
+                            RichText::new("Waiting for a compatible local service…")
+                                .font(theme::regular(13.0))
+                                .color(p.text_dim()),
+                        );
+                    }
+                }
+
+                ui.add_space(4.0);
+                vertical_divider(ui, 22.0, p);
+                ui.add_space(4.0);
+
+                for (label, enabled, request) in [
+                    (
+                        "Retry capture",
+                        self.capture_enabled,
+                        FrontendRequest::EnableCapture,
+                    ),
+                    (
+                        "Retry emulation",
+                        self.emulation_enabled,
+                        FrontendRequest::EnableEmulation,
+                    ),
+                ] {
+                    if ui
+                        .add_enabled_ui(self.connected && !enabled, |ui| {
+                            self.effect_icons.pill_svg(
+                                ui,
+                                label,
+                                settings_icon!("retry"),
+                                false,
+                                p,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.request(request);
                     }
                 }
             });
-            ui.add_space(16.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(
-                    RichText::new("Public key fingerprint")
-                        .font(theme::regular(11.0))
-                        .color(p.text_dim()),
-                );
-                if !self.fingerprint.is_empty() && ui.button("Copy").clicked() {
-                    ui.ctx().copy_text(self.fingerprint.clone());
-                }
-            });
-            if self.fingerprint.is_empty() {
-                ui.label("Waiting for service…");
-            } else {
-                widgets::fingerprint(ui, &self.fingerprint, p.text());
-            }
         });
         ui.add_space(14.0);
-        arrive::card(ui, p, "settings-authorized", 1, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("Authorized computers")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
-            );
-            ui.add_space(8.0);
-            if ui
-                .add_enabled(self.connected, egui::Button::new("Trust by fingerprint"))
-                .clicked()
-            {
-                self.pending_authorization = Some(Authorization::Manual(String::new()));
-                self.authorization_name.clear();
-            }
-            if self.authorized.is_empty() {
-                ui.label(
-                    RichText::new("No computers paired yet.")
-                        .font(theme::regular(12.0))
-                        .color(p.text_dim()),
-                );
-            } else {
-                let entries = self.authorized.clone();
-                for (fingerprint, name) in entries {
-                    ui.add_space(8.0);
-                    widgets::separator(ui, p);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&name)
-                                    .font(theme::semibold(13.0))
-                                    .color(p.text()),
-                            )
-                            .wrap(),
-                        );
-                        if ui
-                            .add_enabled(self.connected, egui::Button::new("Revoke"))
-                            .clicked()
-                        {
-                            self.device_confirmation = Some(DeviceConfirmation::Revoke {
-                                name,
-                                fingerprint: fingerprint.clone(),
-                            });
-                        }
-                    });
-                    widgets::fingerprint(ui, &fingerprint, p.text_dim());
-                }
-            }
-        });
-        ui.add_space(14.0);
-        arrive::card(ui, p, "settings-crossing-design", 3, |ui| {
-            ui.set_min_width(ui.available_width());
-            if self.crossing_design.show(ui, p) {
-                self.message = Some(
-                    "Copied crossing presets. Merge the crossing_effects tables into your config."
-                        .into(),
-                );
-            }
-        });
-        ui.add_space(14.0);
+
         arrive::card(ui, p, "settings-window-tray", 4, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("Window & System Tray")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
+            section_heading(
+                ui,
+                |ui| {
+                    self.effect_icons.draw(
+                        ui,
+                        settings_icon!("window-system-tray"),
+                        30.0,
+                        p.text_dim(),
+                    )
+                },
+                "Window & system tray",
+                Some("Choose what happens when you close the Hopscot window. The system tray stays accessible in both modes."),
+                p,
             );
-            ui.add_space(4.0);
-            ui.label(
-                RichText::new("Choose what happens when you close the Hopscot window. The system tray stays accessible in both modes.")
-                    .font(theme::regular(12.0))
-                    .color(p.text_dim()),
-            );
-            ui.add_space(10.0);
+            ui.add_space(12.0);
             ui.horizontal_wrapped(|ui| {
-                if widgets::pill(
+                ui.spacing_mut().item_spacing = egui::vec2(10.0, 8.0);
+                let normal_active = self.close_mode == tray::CloseMode::NormalHideToTray;
+                if action_pill(
                     ui,
                     "Normal mode (Hide to tray)",
-                    None,
-                    self.close_mode == tray::CloseMode::NormalHideToTray,
+                    normal_active.then_some(theme::glyph::CHECK),
+                    normal_active,
                     p,
                 )
                 .clicked()
@@ -2223,11 +1753,12 @@ impl HopscotApp {
                     self.close_mode = tray::CloseMode::NormalHideToTray;
                     self.close_mode.save();
                 }
-                if widgets::pill(
+                let perf_active = self.close_mode == tray::CloseMode::PerformanceExitGui;
+                if action_pill(
                     ui,
                     "Performance mode (Exit GUI on close)",
-                    None,
-                    self.close_mode == tray::CloseMode::PerformanceExitGui,
+                    perf_active.then_some(theme::glyph::CHECK),
+                    perf_active,
                     p,
                 )
                 .clicked()
@@ -2236,10 +1767,10 @@ impl HopscotApp {
                     self.close_mode.save();
                 }
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             let mode_note = match self.close_mode {
                 tray::CloseMode::NormalHideToTray => {
-                    "Normal mode keeps the window hidden for instant (~16 ms) reopen (~60-115 MiB combined RAM, ~0% idle CPU/GPU)."
+                    "Normal mode keeps the window hidden for instant (~16 ms) reopen (~60–115 MiB combined RAM, ~0% idle CPU/GPU)."
                 }
                 tray::CloseMode::PerformanceExitGui => {
                     "Performance mode exits the GUI to free OpenGL memory and hands the tray to a lightweight headless tray process."
@@ -2247,28 +1778,10 @@ impl HopscotApp {
             };
             ui.label(
                 RichText::new(mode_note)
-                    .font(theme::regular(11.5))
-                    .color(p.text_faint()),
+                    .font(theme::regular(12.0))
+                    .color(p.text_dim()),
             );
         });
-        ui.add_space(14.0);
-        let active_peers = self.devices.values().filter(|d| d.state.active).count();
-        let paused = !self.paused_outgoing.is_empty();
-        let mut tray_action = None;
-        arrive::card(ui, p, "settings-tray-mock", 5, |ui| {
-            ui.set_min_width(ui.available_width());
-            tray_action = tray_preview::show(
-                ui,
-                self.connected,
-                paused,
-                active_peers,
-                self.capabilities.file_transfer,
-                p,
-            );
-        });
-        if let Some(action) = tray_action {
-            self.handle_tray_action(action, ui.ctx());
-        }
     }
 
     fn handle_close_request(&mut self, ctx: &egui::Context) {
@@ -2289,10 +1802,10 @@ impl HopscotApp {
         }
     }
 
-    fn handle_tray_action(&mut self, action: tray_preview::TrayAction, ctx: &egui::Context) {
+    fn handle_tray_action(&mut self, action: tray::TrayEvent, ctx: &egui::Context) {
         let paused = !self.paused_outgoing.is_empty();
         match action {
-            tray_preview::TrayAction::TogglePause => {
+            tray::TrayEvent::TogglePause => {
                 if !self.connected {
                     self.message = Some("Service offline — cannot toggle sharing.".into());
                 } else if paused {
@@ -2313,7 +1826,7 @@ impl HopscotApp {
                     }
                 }
             }
-            tray_preview::TrayAction::SendFile => {
+            tray::TrayEvent::SendFile => {
                 if self.selected.is_none() {
                     let eligible = self
                         .devices
@@ -2329,14 +1842,15 @@ impl HopscotApp {
                     }
                 }
                 self.page = Page::Devices;
+                self.live_devices.focus_transfers = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            tray_preview::TrayAction::OpenHopscot => {
+            tray::TrayEvent::OpenHopscot => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
-            tray_preview::TrayAction::Quit => {
+            tray::TrayEvent::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -2449,8 +1963,14 @@ impl HopscotApp {
                 );
             }
             ui.add_space(12.0);
-            if widgets::pill(ui, "Copy redacted diagnostics", Some(theme::glyph::COPY), true, p)
-                .clicked()
+            if widgets::pill(
+                ui,
+                "Copy redacted diagnostics",
+                Some(theme::glyph::COPY),
+                true,
+                p,
+            )
+            .clicked()
             {
                 let report = format!(
                     "Hopscot Diagnostics (redacted)\nDaemon: {daemon_status}\nLocal sharing: {sharing_status}\nPeers: {peer_status} ({reachable}/{active}/{total}, paused={paused_count})\nPermissions: {permissions_status}\nListen port: {}\nCapture: {}\nEmulation: {}",
@@ -2545,23 +2065,6 @@ impl HopscotApp {
             return;
         };
         let (title, label, detail, request) = match action {
-            DeviceConfirmation::Remove(handle, config) => {
-                if !self
-                    .devices
-                    .get(&handle)
-                    .is_some_and(|device| device.config == config)
-                {
-                    self.device_confirmation = None;
-                    return;
-                }
-                let name = config.hostname.as_deref().unwrap_or("this computer");
-                (
-                    format!("Remove {name} from the layout?"),
-                    "Remove from layout",
-                    "This stops outgoing sharing to this layout entry. Any saved trust for the computer stays in Authorized computers.",
-                    FrontendRequest::Delete(handle),
-                )
-            }
             DeviceConfirmation::Revoke { name, fingerprint } => {
                 if !self.authorized.iter().any(|entry| entry.0 == fingerprint) {
                     self.device_confirmation = None;
@@ -2724,7 +2227,15 @@ impl eframe::App for HopscotApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        ctx.input(|input| self.window_state.observe(input.viewport(), input.viewport_rect().size()));
+        if self.startup_window_fitted {
+            let zoom = ctx.zoom_factor();
+            ctx.input(|input| {
+                self.window_state
+                    .observe(input.viewport(), input.viewport_rect().size() * zoom);
+            });
+        } else {
+            self.startup_window_fitted = self.window_state.fit_at_startup(&ctx);
+        }
         let messages: Vec<_> = self.backend_rx.try_iter().collect();
         for message in messages {
             self.handle_message(message, &ctx);
@@ -2780,13 +2291,7 @@ impl eframe::App for HopscotApp {
             tray_handle.sync(snapshot);
         }
         while let Some(ev) = self.tray.as_ref().and_then(|t| t.poll()) {
-            let mapped = match ev {
-                tray::TrayEvent::TogglePause => tray_preview::TrayAction::TogglePause,
-                tray::TrayEvent::SendFile => tray_preview::TrayAction::SendFile,
-                tray::TrayEvent::OpenHopscot => tray_preview::TrayAction::OpenHopscot,
-                tray::TrayEvent::Quit => tray_preview::TrayAction::Quit,
-            };
-            self.handle_tray_action(mapped, &ctx);
+            self.handle_tray_action(ev, &ctx);
         }
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
             self.handle_close_request(&ctx);
@@ -2832,38 +2337,44 @@ impl eframe::App for HopscotApp {
                             .inner_margin(Margin::ZERO),
                     )
                     .show(ui, |ui| {
-                        ui.add_space(36.0);
+                        ui.add_space(titlebar::DRAG_STRIP_H);
                         ui.multiply_opacity(0.15 + 0.85 * t);
                         egui::ScrollArea::vertical()
                             .id_salt(("product-page", self.page))
-                            .animated(!theme::reduced_motion(&ctx))
+                            .animated(self.page != Page::Devices && !theme::reduced_motion(&ctx))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                Frame::new().inner_margin(Margin::symmetric(28, 24)).show(
-                                    ui,
-                                    |ui| {
-                                        ui.add_space(18.0 * (1.0 - t));
-                                        if !self.connected {
-                                            ui.label(
-                                                RichText::new(
-                                                    self.connection_error
-                                                        .as_deref()
-                                                        .unwrap_or("Connecting to Hopscot…"),
-                                                )
-                                                .font(theme::regular(12.0))
-                                                .color(p.text_faint()),
-                                            );
-                                            ui.add_space(12.0);
-                                        }
-                                        match self.page {
-                                            Page::Workspace => self.workspace(ui),
-                                            Page::Pair => self.pair_page(ui),
-                                            Page::Devices => self.devices_page(ui),
-                                            Page::Settings => self.settings_page(ui),
-                                            Page::Diagnostics => self.diagnostics_page(ui),
-                                        }
-                                    },
-                                );
+                                let margin = if self.page == Page::Devices {
+                                    Margin {
+                                        left: 28,
+                                        right: 28,
+                                        top: 6,
+                                        bottom: 24,
+                                    }
+                                } else {
+                                    Margin::symmetric(28, 24)
+                                };
+                                Frame::new().inner_margin(margin).show(ui, |ui| {
+                                    ui.add_space(18.0 * (1.0 - t));
+                                    if !self.connected {
+                                        ui.label(
+                                            RichText::new(
+                                                self.connection_error
+                                                    .as_deref()
+                                                    .unwrap_or("Connecting to Hopscot…"),
+                                            )
+                                            .font(theme::regular(12.0))
+                                            .color(p.text_faint()),
+                                        );
+                                        ui.add_space(12.0);
+                                    }
+                                    match self.page {
+                                        Page::Pair => self.pair_page(ui),
+                                        Page::Devices => self.devices_page(ui),
+                                        Page::Settings => self.settings_page(ui),
+                                        Page::Diagnostics => self.diagnostics_page(ui),
+                                    }
+                                });
                             });
                     });
                 if titlebar::draw(ui, &ctx, p) {
@@ -3058,6 +2569,7 @@ fn resume_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lan_mouse_ipc::Position;
 
     #[test]
     fn fingerprint_requires_exact_sha256_bytes() {
@@ -3107,27 +2619,15 @@ fn local_lan_ip() -> Option<IpAddr> {
     (!addr.is_loopback()).then_some(addr)
 }
 
-fn position_name(index: usize) -> &'static str {
-    ["Left", "Right", "Top", "Bottom"]
-        .get(index)
-        .copied()
-        .unwrap_or("Right")
-}
-
-fn position_index(position: Position) -> usize {
-    match position {
-        Position::Left => 0,
-        Position::Right => 1,
-        Position::Top => 2,
-        Position::Bottom => 3,
-    }
-}
-
 fn ensure_daemon_running() {
     if lan_mouse_ipc::is_service_running() {
         return;
     }
-    let daemon_name = if cfg!(windows) { "hopscot.exe" } else { "hopscot" };
+    let daemon_name = if cfg!(windows) {
+        "hopscot.exe"
+    } else {
+        "hopscot"
+    };
     let daemon_path = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join(daemon_name)))
@@ -3153,11 +2653,12 @@ fn ensure_daemon_running() {
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let mut tray_only = false;
-    let mut initial_page = Page::Workspace;
+    let mut initial_page = Page::Devices;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--tray" => tray_only = true,
             "--workspace-preview" => return workspace_preview::run(),
+            "--settings-preview" => return workspace_preview::run_settings(),
             "--page" => {
                 if let Some(name) = args.next() {
                     initial_page = match name.as_str() {
@@ -3165,7 +2666,7 @@ fn main() -> eframe::Result {
                         "pair" => Page::Pair,
                         "settings" => Page::Settings,
                         "diagnostics" => Page::Diagnostics,
-                        _ => Page::Workspace,
+                        _ => Page::Devices,
                     };
                 }
             }
@@ -3190,7 +2691,6 @@ fn main() -> eframe::Result {
             .with_visible(!start_hidden)
             .with_inner_size(window_state.normal_size)
             .with_maximized(window_state.maximized)
-            .with_min_inner_size(window_state::MIN_SIZE)
             .with_icon(brand::icon()),
         ..Default::default()
     };
