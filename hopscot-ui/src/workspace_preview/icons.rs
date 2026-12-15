@@ -150,6 +150,14 @@ impl IconCache {
     }
 
     pub fn draw(&mut self, ui: &mut Ui, kind: IconKind, size: f32, tint: Color32) {
+        if kind == IconKind::Unknown {
+            ui.label(
+                egui::RichText::new(theme::glyph::MONITOR)
+                    .font(theme::icon(size))
+                    .color(tint),
+            );
+            return;
+        }
         let tex = self.texture(ui.ctx(), kind);
         ui.add(egui::Image::new((tex.id(), vec2(size, size))).tint(tint));
     }
