@@ -10,12 +10,15 @@ pub fn card<R>(
     palette: Palette,
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<R> {
+    card_frame(palette).show(ui, add)
+}
+
+pub fn card_frame(palette: Palette) -> Frame {
     Frame::new()
         .fill(palette.surface())
         .stroke(Stroke::new(1.0, palette.glass(0.08)))
         .corner_radius(theme::SURFACE_RADIUS)
         .inner_margin(18)
-        .show(ui, add)
 }
 
 pub fn fingerprint(ui: &mut Ui, value: &str, color: Color32) {
@@ -83,10 +86,10 @@ pub fn sidebar_button(ui: &mut Ui, collapsed: bool, palette: Palette) -> Respons
 pub fn sidebar_item(
     ui: &mut Ui,
     label: &str,
-    glyph: char,
     selected: bool,
     collapse_t: f32,
     palette: Palette,
+    draw_icon: impl FnOnce(&Ui, Pos2, Color32),
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
     let mut response = named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -115,13 +118,7 @@ pub fn sidebar_item(
         (hover + selection).min(1.0),
     );
     let icon_fg = lerp(fg, palette.accent, selection);
-    icon_at(
-        ui,
-        rect.left_center() + vec2(20.0 + slide, 0.0),
-        glyph,
-        16.0,
-        icon_fg,
-    );
+    draw_icon(ui, rect.left_center() + vec2(20.0 + slide, 0.0), icon_fg);
     if label_alpha > 0.01 {
         let text_painter = ui.painter().with_clip_rect(rect);
         let font = if selected {
@@ -772,6 +769,28 @@ pub fn segmented_tabs(
     items: &[(&str, char)],
     palette: Palette,
 ) -> Option<usize> {
+    segmented_tabs_with_icons(
+        ui,
+        id_salt,
+        selected,
+        items,
+        palette,
+        16.0,
+        |ui, point, glyph, color| {
+            icon_at(ui, point, glyph, 15.0, color);
+        },
+    )
+}
+
+pub fn segmented_tabs_with_icons<Icon: Copy>(
+    ui: &mut Ui,
+    id_salt: &str,
+    selected: usize,
+    items: &[(&str, Icon)],
+    palette: Palette,
+    icon_size: f32,
+    mut paint_icon: impl FnMut(&Ui, Pos2, Icon, Color32),
+) -> Option<usize> {
     if items.is_empty() {
         return None;
     }
@@ -847,18 +866,18 @@ pub fn segmented_tabs(
             let text_galley =
                 ui.painter()
                     .layout_no_wrap(label.to_owned(), theme::semibold(13.5), fg);
-            let content_w = 16.0 + 7.0 + text_galley.size().x;
+            let label_offset = icon_size + 7.0;
+            let content_w = label_offset + text_galley.size().x;
             let start_x = tab_rect.center().x - content_w / 2.0;
-            icon_at(
+            paint_icon(
                 ui,
-                pos2(start_x + 8.0, tab_rect.center().y),
+                pos2(start_x + icon_size / 2.0, tab_rect.center().y),
                 glyph,
-                15.0,
                 fg,
             );
             ui.painter().galley(
                 pos2(
-                    start_x + 23.0,
+                    start_x + label_offset,
                     tab_rect.center().y - text_galley.size().y / 2.0,
                 ),
                 text_galley,
@@ -979,6 +998,7 @@ pub fn otp_digit_inputs(
     let total_w = 6.0 * tile_w + 4.0 * gap + dash_w + 2.0 * gap;
     let ids: [egui::Id; 6] = std::array::from_fn(|i| egui::Id::unique((id_salt, i)));
     let mut submit = false;
+    let mut next_focus = None;
 
     ui.vertical_centered(|ui| {
         let (row_rect, _) = ui.allocate_exact_size(vec2(total_w, tile_h), Sense::hover());
@@ -1033,7 +1053,7 @@ pub fn otp_digit_inputs(
                         }
                     }
                     let next = (i + filled).min(5);
-                    ui.ctx().memory_mut(|m| m.request_focus(ids[next]));
+                    next_focus = Some(ids[next]);
                 } else {
                     let clean: String = digits[i]
                         .chars()
@@ -1042,14 +1062,14 @@ pub fn otp_digit_inputs(
                         .collect();
                     digits[i] = clean;
                     if !digits[i].is_empty() && i < 5 {
-                        ui.ctx().memory_mut(|m| m.request_focus(ids[i + 1]));
+                        next_focus = Some(ids[i + 1]);
                     }
                 }
             }
             if resp.has_focus() {
                 if was_empty && ui.input(|inp| inp.key_pressed(egui::Key::Backspace)) && i > 0 {
                     digits[i - 1].clear();
-                    ui.ctx().memory_mut(|m| m.request_focus(ids[i - 1]));
+                    next_focus = Some(ids[i - 1]);
                 }
                 if ui.input(|inp| inp.key_pressed(egui::Key::Enter)) {
                     submit = true;
@@ -1059,12 +1079,57 @@ pub fn otp_digit_inputs(
         }
     });
 
+    // Move focus after drawing every tile so siblings cannot replay this frame's input.
+    if let Some(id) = next_focus {
+        ui.ctx().memory_mut(|memory| memory.request_focus(id));
+    }
     submit
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_otp_paste;
+    use super::{Palette, otp_digit_inputs, parse_otp_paste};
+
+    #[test]
+    fn otp_keyboard_event_is_applied_once_per_frame() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let palette = Palette::hopscot(true);
+        let mut digits: [String; 6] = Default::default();
+        let render = |digits: &mut [String; 6], events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    otp_digit_inputs(ui, "test-otp", digits, palette);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        render(&mut digits, vec![]);
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(("test-otp", 0))));
+        render(&mut digits, vec![egui::Event::Text("4".into())]);
+        assert_eq!(digits.concat(), "4");
+        render(&mut digits, vec![egui::Event::Text("8".into())]);
+        assert_eq!(digits.concat(), "48");
+        render(
+            &mut digits,
+            vec![egui::Event::Key {
+                key: egui::Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(digits.concat(), "4");
+        ctx.memory_mut(|memory| memory.request_focus(egui::Id::unique(("test-otp", 0))));
+        digits[0].clear();
+        render(&mut digits, vec![egui::Event::Paste("482 - 917".into())]);
+        assert_eq!(digits.concat(), "482917");
+    }
 
     #[test]
     fn parse_otp_paste_extracts_six_digits() {

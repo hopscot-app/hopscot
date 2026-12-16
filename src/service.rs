@@ -321,6 +321,15 @@ impl Service {
                         .await;
                 }
             }
+            FrontendRequest::GetClipboardTrust(handle) => {
+                if let Some(client) = client {
+                    let trust = self.clipboard_trust(handle);
+                    let _ = self
+                        .frontend_listener
+                        .reply(client, FrontendEvent::ClipboardTrust(trust))
+                        .await;
+                }
+            }
             FrontendRequest::GetClipboardStatus | FrontendRequest::SetClipboardPeer(_) => {
                 let result = match request {
                     FrontendRequest::SetClipboardPeer(peer) => self.set_clipboard_peer(peer),
@@ -343,9 +352,41 @@ impl Service {
                                 pairing_codes: true,
                                 manual_peers: true,
                                 clipboard_sync: cfg!(any(target_os = "linux", windows)),
+                                clipboard_trust: true,
                                 file_transfer: cfg!(any(target_os = "linux", windows)),
+                                input_settings: true,
                             }),
                         )
+                        .await;
+                }
+            }
+            FrontendRequest::GetInputSettings => {
+                if let Some(client) = client {
+                    let release_bind = self
+                        .config
+                        .release_bind()
+                        .iter()
+                        .map(|key| format!("{key:?}"))
+                        .collect();
+                    let crossing_effects =
+                        serde_json::to_value(crate::design_sync::local_settings())
+                            .expect("bounded crossing settings are serializable");
+                    self.frontend_listener
+                        .reply(
+                            client,
+                            FrontendEvent::InputSettings {
+                                release_bind,
+                                crossing_effects,
+                            },
+                        )
+                        .await;
+                }
+            }
+            FrontendRequest::SaveCrossingSettings(value) => {
+                if let Some(client) = client {
+                    let result = self.save_crossing_settings(value);
+                    self.frontend_listener
+                        .reply(client, FrontendEvent::CrossingSettingsSaved(result))
                         .await;
                 }
             }
@@ -547,7 +588,12 @@ impl Service {
         });
         clients.extend(new_client.iter().cloned());
         self.config
-            .save_pairing(clients, keys.clone(), policy, Some(&peer.fingerprint))
+            .save_pairing(
+                clients,
+                keys.clone(),
+                policy,
+                Some((&peer.fingerprint, peer.address)),
+            )
             .map_err(|error| format!("could not save the paired peer: {error}"))?;
         *self.authorized_keys.write().expect("lock") = keys.clone();
         self.reload_crossing_settings();
@@ -691,12 +737,83 @@ impl Service {
         );
     }
 
+    fn save_crossing_settings(
+        &mut self,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let settings = serde_json::from_value::<input_emulation::CrossingSettings>(value)
+            .map_err(|error| format!("Invalid crossing settings: {error}"))?
+            .bounded();
+        self.config
+            .save_crossing_settings(settings)
+            .map_err(|error| format!("Could not save crossing settings: {error}"))?;
+        crate::design_sync::configure(
+            Some(settings),
+            self.config.crossing_sync(),
+            self.authorized_keys.clone(),
+        );
+        serde_json::to_value(settings).map_err(|error| error.to_string())
+    }
+
     fn reload_clipboard_settings(&self) {
         let peer = self
             .config
             .clipboard_peer()
             .filter(|peer| self.config.crossing_sync().has_pairing(&peer.fingerprint));
         self.clipboard.configure(peer);
+    }
+
+    fn clipboard_trust(&self, handle: ClientHandle) -> lan_mouse_ipc::ClipboardTrust {
+        let policy = self.config.crossing_sync();
+        let mut candidates: Vec<_> = self
+            .authorized_keys
+            .read()
+            .expect("lock")
+            .iter()
+            .filter(|(key, _)| policy.has_pairing(key))
+            .map(|(key, name)| (key.clone(), name.clone()))
+            .collect();
+        candidates.sort_by(|(a_key, a_name), (b_key, b_name)| {
+            a_name.cmp(b_name).then_with(|| a_key.cmp(b_key))
+        });
+        let selected = self.client_manager.get_state(handle);
+        let matches_selected = |addr| {
+            selected
+                .as_ref()
+                .is_some_and(|(config, state)| clipboard_address_matches(config, state, addr))
+        };
+        let configured = self
+            .config
+            .clipboard_peer()
+            .filter(|peer| candidates.iter().any(|(key, _)| *key == peer.fingerprint));
+        let configured_here = configured
+            .as_ref()
+            .is_some_and(|peer| matches_selected(peer.address));
+        let verified = {
+            let mut keys = self
+                .config
+                .clipboard_pairings()
+                .into_iter()
+                .flatten()
+                .filter(|(address, key)| {
+                    address.parse().is_ok_and(matches_selected)
+                        && candidates.iter().any(|(candidate, _)| candidate == *key)
+                })
+                .map(|(_, key)| key);
+            keys.next()
+                .filter(|first| keys.all(|key| key == *first))
+                .cloned()
+        };
+        lan_mouse_ipc::ClipboardTrust {
+            handle,
+            verified,
+            configured: configured.is_some(),
+            configured_here,
+            configured_fingerprint: configured
+                .filter(|_| configured_here)
+                .map(|peer| peer.fingerprint),
+            candidates,
+        }
     }
 
     fn set_clipboard_peer(
@@ -719,22 +836,29 @@ impl Service {
             if !self
                 .client_manager
                 .clients()
-                .into_iter()
-                .any(|(config, state)| {
-                    config.port == address.port()
-                        && (state.ips.contains(&address.ip())
-                            || config.fix_ips.contains(&address.ip())
-                            || config
-                                .hostname
-                                .as_deref()
-                                .and_then(|host| host.parse().ok())
-                                == Some(address.ip()))
-                })
+                .iter()
+                .any(|(config, state)| clipboard_address_matches(config, state, address))
             {
                 return Err(
                     "clipboard requires the configured address and port of the selected device"
                         .into(),
                 );
+            }
+            if self
+                .config
+                .clipboard_pairings()
+                .and_then(|pairings| pairings.get(&address.to_string()))
+                .is_some_and(|paired| {
+                    paired != &fingerprint
+                        && self.config.crossing_sync().has_pairing(paired)
+                        && self
+                            .authorized_keys
+                            .read()
+                            .expect("lock")
+                            .contains_key(paired)
+                })
+            {
+                return Err("The selected address is paired with a different certificate.".into());
             }
             Some(crate::clipboard::Peer {
                 fingerprint,
@@ -824,7 +948,11 @@ impl Service {
             EmulationEvent::PortChanged(port) => match port {
                 Ok(port) => {
                     self.port = port;
-                    self.notify_frontend(FrontendEvent::PortChanged(port, None));
+                    self.file_transfer.disable();
+                    let (receiver, transfers) = self.file_transfer.state();
+                    self.transfer_updates.borrow_and_update();
+                    self.notify_frontend(FrontendEvent::TransferUpdated { receiver, transfers });
+                    self.save_input_port();
                 }
                 Err(e) => self
                     .notify_frontend(FrontendEvent::PortChanged(self.port, Some(format!("{e}")))),
@@ -1127,18 +1255,26 @@ impl Service {
     }
 
     fn change_port(&mut self, port: u16) {
-        if self.port != port {
-            self.file_transfer.disable();
-            let (receiver, transfers) = self.file_transfer.state();
-            self.transfer_updates.borrow_and_update();
-            self.notify_frontend(FrontendEvent::TransferUpdated {
-                receiver,
-                transfers,
-            });
+        if port == 0 {
+            self.notify_frontend(FrontendEvent::PortChanged(
+                self.port,
+                Some("Choose a port from 1 to 65535.".into()),
+            ));
+        } else if self.port != port {
             self.emulation.request_port_change(port);
         } else {
-            self.notify_frontend(FrontendEvent::PortChanged(self.port, None));
+            self.save_input_port();
         }
+    }
+
+    fn save_input_port(&mut self) {
+        let error = self.config.save_input_port(self.port).err().map(|error| {
+            format!(
+                "Port {} is active but could not be saved: {error}",
+                self.port
+            )
+        });
+        self.notify_frontend(FrontendEvent::PortChanged(self.port, error));
     }
 
     fn remove_client(&mut self, handle: ClientHandle) {
@@ -1364,4 +1500,19 @@ fn valid_peer_hostname(host: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
+}
+
+fn clipboard_address_matches(
+    config: &lan_mouse_ipc::ClientConfig,
+    state: &lan_mouse_ipc::ClientState,
+    address: SocketAddr,
+) -> bool {
+    config.port == address.port()
+        && (state.ips.contains(&address.ip())
+            || config.fix_ips.contains(&address.ip())
+            || config
+                .hostname
+                .as_deref()
+                .and_then(|host| host.parse().ok())
+                == Some(address.ip()))
 }

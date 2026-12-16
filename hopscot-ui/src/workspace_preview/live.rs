@@ -32,6 +32,7 @@ struct PendingSave {
 
 pub(crate) struct LiveDevices {
     view: Option<Preview>,
+    crossing_height: f32,
     nicknames: BTreeMap<String, String>,
     pending_save: Option<PendingSave>,
     clipboard_owner: Option<ClientHandle>,
@@ -39,7 +40,6 @@ pub(crate) struct LiveDevices {
     trust_polled_at: Option<(ClientHandle, Instant)>,
     local_ip: Option<std::net::IpAddr>,
     local_name: String,
-    pub(crate) focus_transfers: bool,
 }
 
 impl Default for LiveDevices {
@@ -55,13 +55,13 @@ impl Default for LiveDevices {
             .unwrap_or_default();
         Self {
             view: None,
+            crossing_height: 560.0,
             nicknames,
             pending_save: None,
             clipboard_owner: None,
             clipboard_trust: None,
             trust_polled_at: None,
             local_ip: crate::local_lan_ip(),
-            focus_transfers: false,
             local_name: std::env::var("COMPUTERNAME")
                 .or_else(|_| std::env::var("HOSTNAME"))
                 .ok()
@@ -222,24 +222,42 @@ impl HopscotApp {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 10.0;
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Devices").font(theme::bold(24.0)).color(p.text()));
+                ui.label(
+                    RichText::new("Devices")
+                        .font(theme::bold(24.0))
+                        .color(p.text()),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if widgets::pill(ui, "Pair device", Some(theme::glyph::LINK), true, p).clicked() {
+                    if widgets::pill(ui, "Pair device", Some(theme::glyph::LINK), true, p).clicked()
+                    {
                         self.page = crate::Page::Pair;
                     }
                 });
             });
-            ui.label(RichText::new("Arrange displays, manage paired computers, sync clipboards, and transfer files.").font(theme::regular(13.0)).color(p.text_dim()));
+            ui.label(
+                RichText::new("Arrange displays, manage paired computers, and sync clipboards.")
+                    .font(theme::regular(13.0))
+                    .color(p.text_dim()),
+            );
 
             self.incoming_offer_banner(ui);
-            view.arrangement_and_device_panel(ui, Some(self));
-            if !view.local_selected && let Some(peer) = view.devices.get(view.selected) {
+            let since = crate::arrive::group(ui, "devices-arrangement");
+            crate::arrive::item(ui, since, 0, |ui| {
+                view.arrangement_and_device_panel(ui, Some(self))
+            });
+            if !view.local_selected
+                && let Some(peer) = view.devices.get(view.selected)
+            {
                 self.selected = peer.handle;
             }
             if self.connected {
                 for peer in &view.devices {
-                    let Some(handle) = peer.handle else { continue; };
-                    let Some(device) = self.devices.get(&handle) else { continue; };
+                    let Some(handle) = peer.handle else {
+                        continue;
+                    };
+                    let Some(device) = self.devices.get(&handle) else {
+                        continue;
+                    };
                     let original = Self::placement(device);
                     let active = device.state.active;
                     if peer.sharing != active {
@@ -261,34 +279,54 @@ impl HopscotApp {
                     && self.devices.get(&handle).is_some_and(|device| {
                         let config = &device.config;
                         config.hostname.as_deref().unwrap_or_default() != peer.hostname
-                            || config.fix_ips != peer.ips || config.port != peer.port
-                            || self.live_devices.nicknames.get(&nickname_key(config)).map_or("", String::as_str) != peer.nickname
+                            || config.fix_ips != peer.ips
+                            || config.port != peer.port
+                            || self
+                                .live_devices
+                                .nicknames
+                                .get(&nickname_key(config))
+                                .map_or("", String::as_str)
+                                != peer.nickname
                     })
                 {
                     view.draft.saved_notice = None;
                     self.submit_device_save(peer, &ctx);
                 }
                 if view.remove_dialog(&ctx)
-                    && let Some(handle) = view.devices.get(view.selected).and_then(|peer| peer.handle)
+                    && let Some(handle) =
+                        view.devices.get(view.selected).and_then(|peer| peer.handle)
                 {
                     self.request(FrontendRequest::Delete(handle));
                 }
             }
-            widgets::card(ui, p, |ui| {
-                ui.set_min_width(ui.available_width());
-                if self.crossing_design.show(
-                    ui,
-                    p,
-                    &mut self.effect_icons,
-                    self.connected && self.release_bind.is_some(),
-                ) {
-                    let value = serde_json::to_value(self.crossing_design.settings())
-                        .expect("bounded crossing settings");
-                    self.request(FrontendRequest::SaveCrossingSettings(value));
-                }
-            });
-            ui.add_space(14.0);
-            self.live_file_transfers(ui);
+            let reserved = egui::Rect::from_min_size(
+                ui.cursor().min,
+                egui::vec2(ui.available_width(), self.live_devices.crossing_height),
+            );
+            if ui.is_rect_visible(reserved) {
+                let since = crate::arrive::group(ui, "devices-crossing");
+                let measured = crate::arrive::item(ui, since, 0, |ui| {
+                    widgets::card(ui, p, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        if self.crossing_design.show(
+                            ui,
+                            p,
+                            &mut self.effect_icons,
+                            self.connected && self.release_bind.is_some(),
+                        ) {
+                            let value = serde_json::to_value(self.crossing_design.settings())
+                                .expect("bounded crossing settings");
+                            self.request(FrontendRequest::SaveCrossingSettings(value));
+                        }
+                    })
+                })
+                .response
+                .rect
+                .height();
+                self.live_devices.crossing_height = measured;
+            } else {
+                ui.allocate_space(reserved.size());
+            }
         });
         self.live_devices.view = Some(view);
     }
@@ -588,34 +626,138 @@ impl HopscotApp {
         }
     }
 
-    fn live_file_transfers(&mut self, ui: &mut Ui) {
+    pub(crate) fn file_transfers_page(&mut self, ui: &mut Ui) {
         let p = self.palette;
-        let section = widgets::card(ui, p, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("File transfers")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
+        let handle = self.selected.unwrap_or(ClientHandle::MAX);
+        if self.connected
+            && self.capabilities.clipboard_trust
+            && handle != ClientHandle::MAX
+            && self
+                .live_devices
+                .trust_polled_at
+                .is_none_or(|(previous, _)| previous != handle)
+        {
+            self.live_devices.trust_polled_at = Some((handle, Instant::now()));
+            self.request(FrontendRequest::GetClipboardTrust(handle));
+        }
+        let device = self.devices.get(&handle);
+        let peer_addr = device
+            .and_then(Self::peer_addr)
+            .zip(device)
+            .map(|(address, device)| std::net::SocketAddr::new(address.ip(), device.config.port));
+        let name = |device: &crate::Device| {
+            self.live_devices
+                .nicknames
+                .get(&nickname_key(&device.config))
+                .cloned()
+                .or_else(|| device.config.hostname.clone())
+                .or_else(|| Self::peer_addr(device).map(|address| address.ip().to_string()))
+                .unwrap_or_else(|| "Paired computer".into())
+        };
+        let mut selected = None;
+        let mut top = None;
+        let command = self.file_transfer.show(
+            ui,
+            FileTransferTarget {
+                handle,
+                peer_addr,
+                reachable: device.is_some_and(|device| device.state.alive),
+                verified: self
+                    .live_devices
+                    .clipboard_trust
+                    .as_ref()
+                    .filter(|trust| trust.handle == handle)
+                    .and_then(|trust| trust.verified.as_deref()),
+                authorized: &self.authorized,
+                listen_port: self.listen_port,
+                connected: self.connected,
+                capable: self.capabilities.file_transfer,
+            },
+            p,
+            &mut self.effect_icons,
+            |ui, icons| {
+                let label = ui.label(
+                    RichText::new("Send to")
+                        .font(theme::semibold(13.0))
+                        .color(p.text()),
+                );
+                top = Some(label.rect);
+                let current = device
+                    .map(&name)
+                    .unwrap_or_else(|| "Choose a device".into());
+                let trigger = super::picker_row(
+                    ui,
+                    &current,
+                    Some((icons, super::icons::IconKind::from_os_label(&current))),
+                    false,
+                    true,
+                    p,
+                )
+                .labelled_by(label.id);
+                super::choice_popup(&trigger, p).show(|ui| {
+                    ui.set_width(trigger.rect.width() - 10.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(290.0)
+                        .show(ui, |ui| {
+                            for (&entry, device) in &self.devices {
+                                let name = name(device);
+                                let address = Self::peer_addr(device)
+                                    .map(|addr| addr.ip().to_string())
+                                    .unwrap_or_else(|| "No address".into());
+                                let status = if device.state.alive {
+                                    ""
+                                } else {
+                                    " · Offline"
+                                };
+                                let text = format!("{name} · {address}{status}");
+                                let kind = super::icons::IconKind::from_os_label(&name);
+                                if super::picker_row(
+                                    ui,
+                                    &text,
+                                    Some((icons, kind)),
+                                    entry == handle,
+                                    false,
+                                    p,
+                                )
+                                .clicked()
+                                {
+                                    selected = Some(entry);
+                                    ui.close();
+                                }
+                            }
+                        });
+                });
+                if let Some(address) = peer_addr {
+                    let availability = if device.is_some_and(|device| device.state.alive) {
+                        "Reachable"
+                    } else {
+                        "Offline"
+                    };
+                    ui.label(
+                        RichText::new(format!("{address} · {availability}"))
+                            .font(theme::regular(12.0))
+                            .color(p.text_dim()),
+                    );
+                }
+            },
+        );
+        if let Some(handle) = selected {
+            self.select_device(handle);
+        }
+        if let Some(command) = command {
+            self.request_transfer(command);
+        }
+        if ui
+            .ctx()
+            .data_mut(|data| data.remove_temp::<bool>(egui::Id::unique("transfer-scroll-top")))
+            .unwrap_or(false)
+        {
+            ui.scroll_to_rect(
+                top.unwrap_or_else(|| {
+                    egui::Rect::from_min_size(ui.min_rect().min, egui::vec2(1.0, 1.0))
+                }),
+                Some(Align::Min),
             );
-            let handle = self.selected.unwrap_or(ClientHandle::MAX);
-            let peer_addr = self.devices.get(&handle).and_then(Self::peer_addr);
-            if let Some(command) = self.file_transfer.show(
-                ui,
-                FileTransferTarget {
-                    handle,
-                    peer_addr,
-                    authorized: &self.authorized,
-                    listen_port: self.listen_port,
-                    connected: self.connected,
-                    capable: self.capabilities.file_transfer,
-                },
-                p,
-            ) {
-                self.request(FrontendRequest::FileTransfer(command));
-            }
-        });
-        if std::mem::take(&mut self.live_devices.focus_transfers) {
-            section.response.scroll_to_me(Some(Align::Min));
         }
     }
 }

@@ -256,6 +256,7 @@ mod tests {
             files: 1,
             names: vec!["notes.txt".into()],
             detail: None,
+            local: None,
         };
         let mut events = futures::stream::iter([
             Ok(FrontendEvent::TransferUpdated {

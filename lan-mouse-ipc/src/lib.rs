@@ -216,6 +216,17 @@ pub enum ClipboardStatus {
     Unsupported,
 }
 
+/// Clipboard identity for a selected desktop peer, reported over local IPC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardTrust {
+    pub handle: ClientHandle,
+    pub verified: Option<String>,
+    pub configured: bool,
+    pub configured_here: bool,
+    pub configured_fingerprint: Option<String>,
+    pub candidates: Vec<(String, String)>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransferCommand {
     Enable {
@@ -252,6 +263,14 @@ pub enum TransferState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalTransferInfo {
+    pub incoming: bool,
+    pub peer_ip: Option<IpAddr>,
+    pub local_path: Option<PathBuf>,
+    pub completed_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferStatus {
     pub id: String,
     pub peer: String,
@@ -262,6 +281,8 @@ pub struct TransferStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local: Option<LocalTransferInfo>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +294,7 @@ pub struct TransferReceiverState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FrontendEvent {
     ClipboardStatus(Result<ClipboardStatus, String>),
+    ClipboardTrust(ClipboardTrust),
     FileTransfer(Result<Vec<TransferStatus>, String>),
     TransferUpdated {
         receiver: TransferReceiverState,
@@ -280,6 +302,11 @@ pub enum FrontendEvent {
     },
     /// Reply to a capability query from this frontend connection.
     Capabilities(FrontendCapabilities),
+    InputSettings {
+        release_bind: Vec<String>,
+        crossing_effects: serde_json::Value,
+    },
+    CrossingSettingsSaved(Result<serde_json::Value, String>),
     ManualPeerAdded(Result<(ClientHandle, ClientConfig, ClientState), String>),
     /// a client was created
     Created(ClientHandle, ClientConfig, ClientState),
@@ -346,16 +373,21 @@ pub struct FrontendCapabilities {
     pub pairing_codes: bool,
     pub manual_peers: bool,
     pub clipboard_sync: bool,
+    pub clipboard_trust: bool,
     pub file_transfer: bool,
+    pub input_settings: bool,
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub enum FrontendRequest {
     GetClipboardStatus,
+    GetClipboardTrust(ClientHandle),
     SetClipboardPeer(Option<(String, SocketAddr)>),
     FileTransfer(TransferCommand),
     GetTransferState,
     GetCapabilities,
+    GetInputSettings,
+    SaveCrossingSettings(serde_json::Value),
     AddManualPeer {
         host: String,
         port: u16,
@@ -495,6 +527,7 @@ mod tests {
                 files: 1,
                 names: vec!["notes.txt".into()],
                 detail: None,
+                local: None,
             }],
         };
         let json = serde_json::to_string(&event).unwrap();

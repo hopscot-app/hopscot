@@ -105,6 +105,7 @@ mod unix_cli_ipc_acceptance {
             files: 1,
             names: vec!["notes.txt".into()],
             detail: detail.map(str::to_owned),
+            local: None,
         }
     }
 

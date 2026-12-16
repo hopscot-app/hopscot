@@ -211,35 +211,50 @@ impl CrossingPreset {
     }
 }
 
-pub fn set_crossing_settings(settings: Option<CrossingSettings>) {
-    let preset = match settings {
-        Some(settings) => match settings.mode {
-            CrossingMode::Shared => settings.shared,
-            CrossingMode::Individual => settings.individual,
-        },
-        None => CrossingPreset {
-            style: match std::env::var("HOPSCOT_CROSSING_EFFECT").as_deref() {
-                Ok("glow") => CrossingStyle::Glow,
-                Ok("beam") => CrossingStyle::Beam,
-                Ok("skin") => CrossingStyle::Skin,
-                Ok("film") => CrossingStyle::Film,
-                Ok("rupture") => CrossingStyle::Rupture,
-                Ok("flint") => CrossingStyle::Flint,
-                Ok("filings") => CrossingStyle::Filings,
-                Ok("discharge") => CrossingStyle::Discharge,
-                Ok("rule") => CrossingStyle::Rule,
-                Ok("gauge") => CrossingStyle::Gauge,
-                Ok("rangefinder") => CrossingStyle::Rangefinder,
-                Ok("crease") => CrossingStyle::Crease,
-                Ok("pleat") => CrossingStyle::Pleat,
-                Ok("concertina") => CrossingStyle::Concertina,
-                Ok("thread") => CrossingStyle::Thread,
-                Ok("weave") => CrossingStyle::Weave,
-                Ok("jacquard") => CrossingStyle::Jacquard,
-                _ => CrossingStyle::Aperture,
+impl CrossingSettings {
+    pub fn from_environment() -> Self {
+        Self {
+            shared: CrossingPreset {
+                style: match std::env::var("HOPSCOT_CROSSING_EFFECT").as_deref() {
+                    Ok("glow") => CrossingStyle::Glow,
+                    Ok("beam") => CrossingStyle::Beam,
+                    Ok("skin") => CrossingStyle::Skin,
+                    Ok("film") => CrossingStyle::Film,
+                    Ok("rupture") => CrossingStyle::Rupture,
+                    Ok("flint") => CrossingStyle::Flint,
+                    Ok("filings") => CrossingStyle::Filings,
+                    Ok("discharge") => CrossingStyle::Discharge,
+                    Ok("rule") => CrossingStyle::Rule,
+                    Ok("gauge") => CrossingStyle::Gauge,
+                    Ok("rangefinder") => CrossingStyle::Rangefinder,
+                    Ok("crease") => CrossingStyle::Crease,
+                    Ok("pleat") => CrossingStyle::Pleat,
+                    Ok("concertina") => CrossingStyle::Concertina,
+                    Ok("thread") => CrossingStyle::Thread,
+                    Ok("weave") => CrossingStyle::Weave,
+                    Ok("jacquard") => CrossingStyle::Jacquard,
+                    _ => CrossingStyle::Aperture,
+                },
+                ..Default::default()
             },
             ..Default::default()
-        },
+        }
+    }
+
+    pub fn bounded(self) -> Self {
+        Self {
+            shared: self.shared.bounded(),
+            individual: self.individual.bounded(),
+            ..self
+        }
+    }
+}
+
+pub fn set_crossing_settings(settings: Option<CrossingSettings>) {
+    let settings = settings.unwrap_or_else(CrossingSettings::from_environment);
+    let preset = match settings.mode {
+        CrossingMode::Shared => settings.shared,
+        CrossingMode::Individual => settings.individual,
     };
     *ACTIVE.write().expect("crossing settings lock") = preset.bounded();
 }

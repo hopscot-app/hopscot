@@ -307,6 +307,93 @@ async fn pair_daemons(
 }
 
 #[tokio::test]
+async fn crossing_settings_save_preserves_pairing_config() {
+    use serde_json::json;
+
+    let daemon = DaemonProcess::start().await;
+    let peer = DaemonProcess::start().await;
+    let mut ipc = daemon.connect_ipc().await;
+    let mut peer_ipc = peer.connect_ipc().await;
+    ipc.drain_initial_sync().await;
+    peer_ipc.drain_initial_sync().await;
+    pair_daemons(&daemon, &mut ipc, &peer, &mut peer_ipc).await;
+
+    let path = daemon.config_home.join("hopscot/config.toml");
+    let read_config = || {
+        fs::read_to_string(&path)
+            .unwrap()
+            .parse::<toml::Table>()
+            .unwrap()
+    };
+    let before = read_config();
+    assert!(before.contains_key("crossing_effect_sync"));
+
+    ipc.send(FrontendRequest::GetInputSettings).await;
+    loop {
+        if let FrontendEvent::InputSettings {
+            release_bind,
+            crossing_effects,
+        } = ipc.next_event().await
+        {
+            assert_eq!(
+                release_bind,
+                ["KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt"]
+            );
+            assert_eq!(crossing_effects["mode"], "shared");
+            break;
+        }
+    }
+
+    ipc.send(FrontendRequest::SaveCrossingSettings(json!({
+        "mode": "individual",
+        "shared": {"style": "beam"},
+        "individual": {"style": "flint", "flint": {"size": 1.25, "appearance": {"brightness": 4.0}}}
+    })))
+    .await;
+    let applied = loop {
+        if let FrontendEvent::CrossingSettingsSaved(result) = ipc.next_event().await {
+            break result.unwrap();
+        }
+    };
+    assert_eq!(applied["shared"]["style"], "beam");
+    assert_eq!(applied["individual"]["flint"]["size"], 1.25);
+    assert_eq!(
+        applied["individual"]["flint"]["appearance"]["brightness"],
+        1.0
+    );
+
+    let mut after = read_config();
+    let stored = after.remove("crossing_effects").unwrap();
+    assert_eq!(stored["mode"].as_str(), Some("individual"));
+    let mut before = before;
+    before.remove("crossing_effects");
+    assert_eq!(after, before);
+
+    ipc.send(FrontendRequest::GetInputSettings).await;
+    loop {
+        if let FrontendEvent::InputSettings {
+            crossing_effects, ..
+        } = ipc.next_event().await
+        {
+            assert_eq!(crossing_effects, applied);
+            break;
+        }
+    }
+
+    ipc.send(FrontendRequest::SaveCrossingSettings(
+        json!({"mode": "unknown"}),
+    ))
+    .await;
+    loop {
+        if let FrontendEvent::CrossingSettingsSaved(result) = ipc.next_event().await {
+            assert!(result.is_err());
+            break;
+        }
+    }
+    assert_eq!(read_config()["crossing_effects"], stored);
+}
+
+#[tokio::test]
 async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification() {
     let alice = DaemonProcess::start().await;
     let bob = DaemonProcess::start().await;
@@ -334,7 +421,9 @@ async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification
             pairing_codes: true,
             manual_peers: true,
             clipboard_sync: true,
+            clipboard_trust: true,
             file_transfer: true,
+            input_settings: true,
         }
     );
 
@@ -346,6 +435,29 @@ async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification
     assert!(transfers.is_empty());
 
     pair_daemons(&alice, &mut alice_ipc, &bob, &mut bob_ipc).await;
+
+    alice_ipc.send(FrontendRequest::Enumerate()).await;
+    let bob_handle = loop {
+        if let FrontendEvent::Enumerate(peers) = alice_ipc.next_event().await {
+            break peers
+                .into_iter()
+                .find(|(_, cfg, _)| cfg.port == bob.port)
+                .unwrap()
+                .0;
+        }
+    };
+    alice_ipc
+        .send(FrontendRequest::GetClipboardTrust(bob_handle))
+        .await;
+    loop {
+        if let FrontendEvent::ClipboardTrust(trust) = alice_ipc.next_event().await {
+            assert_eq!(trust.handle, bob_handle);
+            assert_eq!(trust.verified.as_deref(), Some(bob_fp.as_str()));
+            assert!(!trust.configured);
+            assert!(trust.candidates.iter().any(|(key, _)| key == &bob_fp));
+            break;
+        }
+    }
 
     // Enable receiving on Bob via the real `hopscot cli transfer enable` command.
     let rx_root = tempfile::tempdir().unwrap();
@@ -400,6 +512,10 @@ async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification
     assert_eq!(offer.peer, alice_fp);
     assert_eq!(offer.files, 2);
     assert_eq!(offer.total, payload.len() as u64);
+    let local_offer = offer.local.as_ref().unwrap();
+    assert!(local_offer.incoming);
+    assert_eq!(local_offer.peer_ip, Some(Ipv4Addr::LOCALHOST.into()));
+    assert!(local_offer.local_path.is_none());
     assert_eq!(fs::read_dir(&rx_dir).unwrap().count(), 0);
 
     // `hopscot cli transfer list` shows the incoming offer.
@@ -418,6 +534,9 @@ async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification
         .await;
     let completed = bob_done.iter().find(|t| t.id == offer.id).unwrap();
     assert_eq!(completed.received, payload.len() as u64);
+    let local_completed = completed.local.as_ref().unwrap();
+    assert_eq!(local_completed.local_path.as_deref(), Some(canon_rx.join("bundle").as_path()));
+    assert!(local_completed.completed_at.is_some());
 
     alice_ipc
         .wait_for_transfer_update(|_, list| {
@@ -574,13 +693,40 @@ async fn decline_cancel_disable_and_port_change_lifecycle() {
         })
         .await;
 
-    // 4. Re-enable Bob, then trigger ChangePort -> immediately emits TransferUpdated(enabled=false).
+    // 4. A failed bind leaves receiving active. A successful change disables it.
     bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
+    bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
+    let occupied = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+    bob_ipc
+        .send(FrontendRequest::ChangePort(
+            occupied.local_addr().unwrap().port(),
+        ))
+        .await;
+    loop {
+        if let FrontendEvent::PortChanged(port, error) = bob_ipc.next_event().await {
+            assert_eq!(port, bob.port);
+            assert!(error.is_some());
+            break;
+        }
+    }
+    bob_ipc.send(FrontendRequest::GetTransferState).await;
     bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
     let new_port = free_port();
     bob_ipc.send(FrontendRequest::ChangePort(new_port)).await;
     let (rx_state, _) = bob_ipc.wait_for_transfer_update(|rx, _| !rx.enabled).await;
     assert_eq!(rx_state, TransferReceiverState::default());
+    loop {
+        if let FrontendEvent::PortChanged(port, error) = bob_ipc.next_event().await {
+            assert_eq!(port, new_port);
+            assert_eq!(error, None);
+            break;
+        }
+    }
+    let saved = fs::read_to_string(bob.config_home.join("hopscot/config.toml"))
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    assert_eq!(saved["port"].as_integer(), Some(i64::from(new_port)));
 }
 
 #[tokio::test]

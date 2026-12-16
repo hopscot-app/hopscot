@@ -35,6 +35,7 @@ use lan_mouse_ipc::{
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 enum Page {
     Devices,
+    FileTransfers,
     Pair,
     Settings,
     Diagnostics,
@@ -100,6 +101,7 @@ struct HopscotApp {
     release_bind: Option<Vec<String>>,
     listen_port: u16,
     port_draft: String,
+    port_request: Option<u16>,
     fingerprint: String,
     copied_fp_until: Option<Instant>,
     authorized: Vec<(String, String)>,
@@ -145,8 +147,11 @@ impl HopscotApp {
         window_state: window_state::WindowState,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
-        let palette = theme::Palette::hopscot(true);
+        let light_theme = tray::load_ui_pref("light_theme").as_deref() != Some("false");
+        let reduced_motion = tray::load_ui_pref("reduced_motion").as_deref() == Some("true");
+        let palette = theme::Palette::hopscot(light_theme);
         theme::install_style(&cc.egui_ctx, palette);
+        theme::set_reduced_motion(&cc.egui_ctx, reduced_motion);
         let (request_tx, request_rx) = mpsc::channel();
         let (backend_tx, backend_rx) = mpsc::channel();
         start_backend(request_rx, backend_tx, cc.egui_ctx.clone());
@@ -184,6 +189,7 @@ impl HopscotApp {
             release_bind: None,
             listen_port: lan_mouse_ipc::DEFAULT_PORT,
             port_draft: lan_mouse_ipc::DEFAULT_PORT.to_string(),
+            port_request: None,
             fingerprint: String::new(),
             copied_fp_until: None,
             authorized: Vec::new(),
@@ -202,7 +208,7 @@ impl HopscotApp {
             pending_authorization: None,
             device_confirmation: None,
             authorization_name: "Computer".into(),
-            light_theme: true,
+            light_theme,
             crossing_design: design::Design::default(),
             effect_icons: Default::default(),
             clipboard: clipboard_fixture::ClipboardControls::default(),
@@ -210,7 +216,7 @@ impl HopscotApp {
             clipboard_error: None,
             clipboard_polled_at: None,
             file_transfer: file_transfer::FileTransferUi::default(),
-            last_theme_t: 1.0,
+            last_theme_t: if light_theme { 1.0 } else { 0.0 },
             sidebar_collapsed: false,
             multi_monitor_preview: false,
             peer_resolutions: BTreeMap::new(),
@@ -229,7 +235,21 @@ impl HopscotApp {
         }
         if self.request_tx.send(request).is_err() {
             self.connected = false;
+            self.port_request = None;
             self.connection_error = Some("The Hopscot service connection closed.".into());
+        }
+    }
+
+    fn request_transfer(&mut self, command: TransferCommand) {
+        if self.connected && self.file_transfer.begin_command(&command) {
+            self.request(FrontendRequest::FileTransfer(command));
+        }
+    }
+
+    fn set_light_theme(&mut self, light: bool) {
+        self.light_theme = light;
+        if let Err(error) = tray::save_ui_pref("light_theme", &light.to_string()) {
+            self.message = Some(format!("Could not save theme preference: {error}"));
         }
     }
 
@@ -242,6 +262,9 @@ impl HopscotApp {
             }
             BackendMessage::Disconnected => {
                 self.connected = false;
+                self.port_request = None;
+                self.capture_enabled = false;
+                self.emulation_enabled = false;
                 self.release_bind = None;
                 self.crossing_design.save_finished(None);
                 self.capabilities = FrontendCapabilities::default();
@@ -267,6 +290,9 @@ impl HopscotApp {
             }
             BackendMessage::Offline(error) => {
                 self.connected = false;
+                self.port_request = None;
+                self.capture_enabled = false;
+                self.emulation_enabled = false;
                 self.release_bind = None;
                 self.crossing_design.save_finished(None);
                 self.capabilities = FrontendCapabilities::default();
@@ -408,9 +434,16 @@ impl HopscotApp {
                 self.emulation_enabled = status == Status::Enabled
             }
             FrontendEvent::PortChanged(port, error) => {
+                let requested = self.port_request.take();
+                if error.is_none()
+                    && (requested.is_some() || self.port_draft == self.listen_port.to_string())
+                {
+                    self.port_draft = port.to_string();
+                }
                 self.listen_port = port;
-                self.port_draft = port.to_string();
-                self.message = error;
+                if error.is_some() || requested == Some(port) {
+                    self.message = error.or_else(|| Some(format!("Input port saved as {port}.")));
+                }
             }
             FrontendEvent::PublicKeyFingerprint(fingerprint) => self.fingerprint = fingerprint,
             FrontendEvent::AuthorizedUpdated(keys) => {
@@ -566,11 +599,18 @@ impl HopscotApp {
                 ui.add_space(10.0);
                 for (page, title, icon) in [
                     (Page::Devices, "Devices", theme::glyph::MONITOR),
+                    (Page::FileTransfers, "File transfers", theme::glyph::COPY),
                     (Page::Settings, "Settings", theme::glyph::SETTINGS),
                     (Page::Diagnostics, "Diagnostics", theme::glyph::RADIO),
                 ] {
                     let selected = self.page == page;
-                    let response = widgets::sidebar_item(ui, title, icon, selected, t, p);
+                    let response = widgets::sidebar_item(ui, title, selected, t, p, |ui, point, color| {
+                        if page == Page::FileTransfers {
+                            self.effect_icons.paint_at(ui.ctx(), ui.painter(), point, 16.0, file_transfer::SHARE_ICON, color);
+                        } else {
+                            widgets::icon_at(ui, point, icon, 16.0, color);
+                        }
+                    });
                     if response.clicked() {
                         self.page = page;
                     }
@@ -611,7 +651,7 @@ impl HopscotApp {
                     widgets::separator(ui, p);
                     ui.add_space(8.0);
                     if widgets::theme_toggle_item(ui, self.light_theme, t, p).clicked() {
-                        self.light_theme = !self.light_theme;
+                        self.set_light_theme(!self.light_theme);
                         ui.ctx().request_repaint();
                     }
                 });
@@ -720,13 +760,13 @@ impl HopscotApp {
             });
         ui.add_space(14.0);
         if view_clicked {
-            self.live_devices.focus_transfers = true;
             if self.selected.is_none()
                 && let Some(&first) = self.devices.keys().next()
             {
                 self.select_device(first);
             }
-            self.page = Page::Devices;
+            self.file_transfer.open_receive();
+            self.page = Page::FileTransfers;
         }
         if let Some((accept, id)) = action {
             let cmd = if accept {
@@ -734,7 +774,7 @@ impl HopscotApp {
             } else {
                 TransferCommand::Decline { id }
             };
-            self.request(FrontendRequest::FileTransfer(cmd));
+            self.request_transfer(cmd);
         }
     }
 
@@ -779,8 +819,6 @@ impl HopscotApp {
                             }
                         }
                     });
-                    ui.add_space(12.0);
-                    self.manual_peer_form(ui);
                 });
             });
             return;
@@ -819,8 +857,6 @@ impl HopscotApp {
                         PairTab::Share => self.pair_host_card(ui),
                         PairTab::Connect => self.pair_join_card(ui),
                     }
-                    ui.add_space(12.0);
-                    self.manual_peer_form(ui);
                 });
             });
         });
@@ -1292,14 +1328,14 @@ impl HopscotApp {
             return;
         }
         let p = self.palette;
-        arrive::card(ui, p, "pair-manual", 2, |ui| {
+        arrive::card(ui, p, "settings-manual-peer", 2, |ui| {
             ui.set_min_width(ui.available_width());
-            egui::CollapsingHeader::new(
-                RichText::new("Add manually by hostname or IP (advanced)")
-                    .font(theme::semibold(13.0))
-                    .color(p.text_dim()),
-            )
-            .show(ui, |ui| {
+            let id = ui.make_persistent_id("settings-manual-peer-expanded");
+            let mut expanded = ui.ctx().data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+            let label = if expanded { "⌄  Add manually by hostname or IP" } else { "›  Add manually by hostname or IP" };
+            if widgets::pill(ui, label, None, false, p).clicked() { expanded = !expanded; }
+            ui.ctx().data_mut(|data| data.insert_temp(id, expanded));
+            if expanded {
                 ui.add_space(6.0);
                 ui.label(
                     RichText::new("Adds a layout entry without exchanging keys. You will still need to trust the peer's fingerprint in Settings.")
@@ -1351,7 +1387,7 @@ impl HopscotApp {
                         }
                     }
                 }
-            });
+            }
         });
     }
 
@@ -1411,6 +1447,9 @@ impl HopscotApp {
         );
         ui.add_space(16.0);
 
+        self.manual_peer_form(ui);
+        ui.add_space(14.0);
+
         arrive::card(ui, p, "settings-appearance", 0, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -1426,13 +1465,16 @@ impl HopscotApp {
                 if let Some(next) =
                     theme_segmented_pill(ui, self.light_theme, p, &mut self.effect_icons)
                 {
-                    self.light_theme = next;
+                    self.set_light_theme(next);
                     ui.ctx().request_repaint();
                 }
                 vertical_divider(ui, 22.0, p);
                 let mut reduced = theme::reduced_motion(ui.ctx());
                 if widgets::checkbox(ui, &mut reduced, "Reduce interface motion", p).changed() {
                     theme::set_reduced_motion(ui.ctx(), reduced);
+                    if let Err(error) = tray::save_ui_pref("reduced_motion", &reduced.to_string()) {
+                        self.message = Some(format!("Could not save motion preferences: {error}"));
+                    }
                 }
             });
         });
@@ -1459,24 +1501,43 @@ impl HopscotApp {
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     fixed_label(ui, "Input port", label_w, p);
-                    port_stepper(ui, &mut self.port_draft, p);
-                    ui.add_space(4.0);
+                    let ready = self.connected && self.port_request.is_none();
+                    let port_input = ui
+                        .add_enabled_ui(ready, |ui| port_stepper(ui, &mut self.port_draft, p))
+                        .inner;
                     let dirty = self.port_draft.trim() != self.listen_port.to_string();
-                    if self
-                        .effect_icons
-                        .pill_svg(ui, "Apply port", settings_icon!("apply"), true, p)
-                        .clicked()
-                    {
+                    let enter =
+                        port_input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    let apply = ui
+                        .add_enabled_ui(ready, |ui| {
+                            self.effect_icons.pill_svg(
+                                ui,
+                                "Apply port",
+                                settings_icon!("apply"),
+                                true,
+                                p,
+                            )
+                        })
+                        .inner
+                        .clicked();
+                    if ready && (apply || enter) {
                         match self.port_draft.trim().parse::<u16>() {
-                            Ok(port) if port > 0 => self.request(FrontendRequest::ChangePort(port)),
+                            Ok(port) if port > 0 => {
+                                self.port_request = Some(port);
+                                self.request(FrontendRequest::ChangePort(port));
+                            }
                             _ => self.message = Some("Choose a port from 1 to 65535.".into()),
                         }
                     }
-                    if dirty {
+                    if dirty || self.port_request.is_some() {
                         ui.label(
-                            RichText::new("Unsaved")
-                                .font(theme::regular(12.0))
-                                .color(p.text_dim()),
+                            RichText::new(if self.port_request.is_some() {
+                                "Applying…"
+                            } else {
+                                "Unsaved"
+                            })
+                            .font(theme::regular(12.0))
+                            .color(p.text_dim()),
                         );
                     }
                 },
@@ -1689,34 +1750,7 @@ impl HopscotApp {
                 vertical_divider(ui, 22.0, p);
                 ui.add_space(4.0);
 
-                for (label, enabled, request) in [
-                    (
-                        "Retry capture",
-                        self.capture_enabled,
-                        FrontendRequest::EnableCapture,
-                    ),
-                    (
-                        "Retry emulation",
-                        self.emulation_enabled,
-                        FrontendRequest::EnableEmulation,
-                    ),
-                ] {
-                    if ui
-                        .add_enabled_ui(self.connected && !enabled, |ui| {
-                            self.effect_icons.pill_svg(
-                                ui,
-                                label,
-                                settings_icon!("retry"),
-                                false,
-                                p,
-                            )
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        self.request(request);
-                    }
-                }
+                self.input_recovery_actions(ui);
             });
         });
         ui.add_space(14.0);
@@ -1734,7 +1768,9 @@ impl HopscotApp {
                     )
                 },
                 "Window & system tray",
-                Some("Choose what happens when you close the Hopscot window. The system tray stays accessible in both modes."),
+                Some(
+                    "Choose what happens when you close the Hopscot window. The system tray stays accessible in both modes.",
+                ),
                 p,
             );
             ui.add_space(12.0);
@@ -1841,8 +1877,8 @@ impl HopscotApp {
                         self.select_device(handle);
                     }
                 }
-                self.page = Page::Devices;
-                self.live_devices.focus_transfers = true;
+                self.file_transfer.open_send();
+                self.page = Page::FileTransfers;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                 ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
@@ -1857,127 +1893,233 @@ impl HopscotApp {
         }
     }
 
-    fn diagnostics_page(&mut self, ui: &mut egui::Ui) {
+    fn input_recovery_actions(&mut self, ui: &mut egui::Ui) {
+        use workspace_preview::icons::settings_icon;
+
         let p = self.palette;
-        ui.label(
-            RichText::new("Diagnostics")
-                .font(theme::bold(24.0))
-                .color(p.text()),
-        );
+        for (label, enabled, request) in [
+            (
+                "Retry capture",
+                self.capture_enabled,
+                FrontendRequest::EnableCapture,
+            ),
+            (
+                "Retry emulation",
+                self.emulation_enabled,
+                FrontendRequest::EnableEmulation,
+            ),
+        ] {
+            let button = ui
+                .add_enabled_ui(self.connected && !enabled, |ui| {
+                    self.effect_icons
+                        .pill_svg(ui, label, settings_icon!("retry"), false, p)
+                })
+                .inner;
+            if button
+                .on_disabled_hover_text(
+                    "Available when the local service is connected and this backend is inactive.",
+                )
+                .clicked()
+            {
+                self.request(request);
+                self.message = Some(format!("{label} requested."));
+            }
+        }
+    }
+
+    fn diagnostics_page(&mut self, ui: &mut egui::Ui) {
+        use workspace_preview::{
+            icons::settings_icon,
+            settings::{inset_box, section_heading},
+        };
+
+        let p = self.palette;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Diagnostics").font(theme::bold(24.0)).color(p.text()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if self.effect_icons.pill_svg(ui, "Copy redacted report", settings_icon!("copy"), false, p).clicked() {
+                    let backend = |enabled| if !self.connected { "Unavailable" } else if enabled { "Active" } else { "Inactive" };
+                    let reachable = self.devices.values().filter(|device| device.state.alive).count();
+                    let enabled = self.devices.values().filter(|device| device.state.active).count();
+                    let port = if self.connected { self.listen_port.to_string() } else { "Unavailable".into() };
+                    ui.ctx().copy_text(format!(
+                        "Hopscot diagnostics (redacted)\nService: {}\nInput port: {port}\nCapture: {}\nEmulation: {}\nDevices: {} configured, {reachable} reachable, {enabled} enabled, {} paused",
+                        if self.connected { "Connected" } else { "Offline" },
+                        backend(self.capture_enabled),
+                        backend(self.emulation_enabled),
+                        self.devices.len(),
+                        self.paused_outgoing.len(),
+                    ));
+                    self.message = Some("Copied redacted diagnostics.".into());
+                }
+            });
+        });
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Inspect daemon connectivity, input sharing, peer reachability, and portal permissions.")
+            RichText::new("Check the local service, input backends, and paired devices.")
                 .font(theme::regular(13.0))
-                .color(p.text_faint()),
+                .color(p.text_dim()),
         );
         ui.add_space(16.0);
-        self.incoming_offer_banner(ui);
 
-        let total = self.devices.len();
-        let active = self.devices.values().filter(|d| d.state.active).count();
-        let reachable = self.devices.values().filter(|d| d.state.alive).count();
-        let paused_count = self.paused_outgoing.len();
+        let connected = self.connected;
+        let backend = |enabled| {
+            if !connected {
+                "Unavailable"
+            } else if enabled {
+                "Active"
+            } else {
+                "Inactive"
+            }
+        };
+        let reachable = self
+            .devices
+            .values()
+            .filter(|device| device.state.alive)
+            .count();
 
-        let daemon_status = if self.connected {
-            "Connected"
-        } else {
-            "Daemon offline"
-        };
-        let sharing_status = if !self.connected {
-            "Unavailable (daemon offline)"
-        } else if paused_count > 0 {
-            "Sharing paused"
-        } else if active == 0 {
-            "Idle (no enabled peers)"
-        } else if self.capture_enabled {
-            "Active (capture enabled)"
-        } else {
-            "Waiting for capture permission / activation"
-        };
-        let peer_status = if !self.connected {
-            "Unavailable"
-        } else if total == 0 {
-            "No paired peers"
-        } else if reachable == 0 {
-            "Peer unreachable"
-        } else {
-            "Reachable"
-        };
-        let permissions_status = if !self.connected {
-            "Cannot check while daemon offline"
-        } else if self.capture_enabled && self.emulation_enabled {
-            "Input capture & emulation granted"
-        } else if !self.capture_enabled && !self.emulation_enabled {
-            "Permissions / portal inactive (grant InputCapture or RemoteDesktop portal)"
-        } else if !self.capture_enabled {
-            "Input capture inactive (check Wayland InputCapture portal)"
-        } else {
-            "Remote emulation inactive (check portal / permissions)"
-        };
-
-        arrive::card(ui, p, "diagnostics", 0, |ui| {
+        arrive::card(ui, p, "diagnostics-service", 0, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(
-                RichText::new("Live status")
-                    .font(theme::bold(17.0))
-                    .color(p.text()),
+            section_heading(
+                ui,
+                |ui| {
+                    let (_, rect) = ui.allocate_space(egui::vec2(30.0, 30.0));
+                    widgets::icon_at(ui, rect.center(), theme::glyph::RADIO, 28.0, p.text_dim());
+                },
+                "Local service",
+                None,
+                p,
             );
             ui.add_space(10.0);
-            egui::Grid::new("diagnostic-status")
-                .num_columns(2)
-                .spacing([24.0, 10.0])
-                .show(ui, |ui| {
-                    for (label, value) in [
-                        ("Daemon", daemon_status),
-                        ("Local sharing", sharing_status),
-                        ("Peers", peer_status),
-                        ("Permissions & portals", permissions_status),
-                    ] {
-                        ui.label(
-                            RichText::new(label)
-                                .font(theme::semibold(13.0))
-                                .color(p.text_dim()),
-                        );
-                        ui.label(
-                            RichText::new(value)
-                                .font(theme::regular(13.0))
-                                .color(p.text()),
-                        );
-                        ui.end_row();
-                    }
-                });
-            ui.add_space(10.0);
-            ui.label(
-                RichText::new(format!(
-                    "Summary: {reachable} reachable · {active} enabled · {total} paired · {paused_count} paused"
-                ))
-                .font(theme::regular(12.0))
-                .color(p.text_dim()),
-            );
-            if let Some(err) = &self.connection_error {
-                ui.add_space(6.0);
+            ui.columns(3, |columns| {
+                diagnostic_readout(
+                    &mut columns[0],
+                    "Connection",
+                    if connected { "Connected" } else { "Offline" },
+                    p,
+                );
+                diagnostic_readout(
+                    &mut columns[1],
+                    "Input port",
+                    &if connected {
+                        self.listen_port.to_string()
+                    } else {
+                        "Unavailable".into()
+                    },
+                    p,
+                );
+                diagnostic_readout(
+                    &mut columns[2],
+                    "Reachable devices",
+                    &format!("{reachable} / {}", self.devices.len()),
+                    p,
+                );
+            });
+            if let Some(error) = &self.connection_error {
+                ui.add_space(8.0);
                 ui.label(
-                    RichText::new(err)
+                    RichText::new(error)
                         .font(theme::regular(12.0))
-                        .color(p.accent),
+                        .color(p.text_dim()),
                 );
             }
-            ui.add_space(12.0);
-            if widgets::pill(
+        });
+        ui.add_space(14.0);
+
+        arrive::card(ui, p, "diagnostics-input", 1, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_heading(
                 ui,
-                "Copy redacted diagnostics",
-                Some(theme::glyph::COPY),
-                true,
+                |ui| {
+                    self.effect_icons.draw(
+                        ui,
+                        settings_icon!("input-recovery"),
+                        30.0,
+                        p.text_dim(),
+                    );
+                },
+                "Input backends",
+                None,
                 p,
-            )
-            .clicked()
-            {
-                let report = format!(
-                    "Hopscot Diagnostics (redacted)\nDaemon: {daemon_status}\nLocal sharing: {sharing_status}\nPeers: {peer_status} ({reachable}/{active}/{total}, paused={paused_count})\nPermissions: {permissions_status}\nListen port: {}\nCapture: {}\nEmulation: {}",
-                    self.listen_port, self.capture_enabled, self.emulation_enabled
+            );
+            ui.add_space(10.0);
+            ui.columns(2, |columns| {
+                diagnostic_readout(
+                    &mut columns[0],
+                    "Keyboard and mouse capture",
+                    backend(self.capture_enabled),
+                    p,
                 );
-                ui.ctx().copy_text(report);
-                self.message = Some("Copied redacted diagnostics.".into());
+                diagnostic_readout(
+                    &mut columns[1],
+                    "Remote input emulation",
+                    backend(self.emulation_enabled),
+                    p,
+                );
+            });
+            if connected && !(self.capture_enabled && self.emulation_enabled) {
+                ui.add_space(10.0);
+                ui.horizontal_wrapped(|ui| self.input_recovery_actions(ui));
+            }
+        });
+        ui.add_space(14.0);
+
+        arrive::card(ui, p, "diagnostics-peers", 2, |ui| {
+            ui.set_min_width(ui.available_width());
+            section_heading(
+                ui,
+                |ui| {
+                    self.effect_icons.draw(
+                        ui,
+                        settings_icon!("authorized-computers"),
+                        30.0,
+                        p.text_dim(),
+                    );
+                },
+                "Paired devices",
+                None,
+                p,
+            );
+            ui.add_space(10.0);
+            if self.devices.is_empty() {
+                ui.label(
+                    RichText::new("No paired devices yet.")
+                        .font(theme::regular(13.0))
+                        .color(p.text_dim()),
+                );
+            }
+            for (&handle, device) in &self.devices {
+                let name = device.config.hostname.as_deref().unwrap_or("Paired device");
+                let address = Self::peer_addr(device)
+                    .map(|address| address.to_string())
+                    .unwrap_or_else(|| "No address".into());
+                let reachability = if !connected {
+                    "Unknown"
+                } else if device.state.alive {
+                    "Reachable"
+                } else if device.state.resolving {
+                    "Resolving"
+                } else {
+                    "Offline"
+                };
+                let sharing = if !connected {
+                    "Unavailable"
+                } else if self.paused_outgoing.contains(&handle) {
+                    "Paused"
+                } else if device.state.active {
+                    "Enabled"
+                } else {
+                    "Disabled"
+                };
+                inset_box(ui, p, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        diagnostic_readout(ui, name, &address, p);
+                        diagnostic_readout(ui, "Reachability", reachability, p);
+                        diagnostic_readout(ui, "Input sharing", sharing, p);
+                    });
+                });
+                ui.add_space(6.0);
             }
         });
     }
@@ -2240,18 +2382,13 @@ impl eframe::App for HopscotApp {
         for message in messages {
             self.handle_message(message, &ctx);
         }
-        if self.capabilities.file_transfer {
+        if self.capabilities.file_transfer && self.page == Page::FileTransfers && !self.file_transfer.is_receiving_tab() {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
-                let added = self.file_transfer.add_dropped_files(&dropped);
-                if added > 0 && self.page != Page::Devices {
-                    self.message = Some(format!(
-                        "Staged {added} dropped {} in File Transfer.",
-                        if added == 1 { "path" } else { "paths" }
-                    ));
-                }
+                self.file_transfer.begin_dropped_files(&dropped, &ctx);
             }
         }
+        self.file_transfer.finish_dropped_files();
         if let Some(deadline) = self.pairing_reply_by {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -2341,7 +2478,7 @@ impl eframe::App for HopscotApp {
                         ui.multiply_opacity(0.15 + 0.85 * t);
                         egui::ScrollArea::vertical()
                             .id_salt(("product-page", self.page))
-                            .animated(self.page != Page::Devices && !theme::reduced_motion(&ctx))
+                            .animated(!theme::reduced_motion(&ctx))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let margin = if self.page == Page::Devices {
@@ -2371,6 +2508,7 @@ impl eframe::App for HopscotApp {
                                     match self.page {
                                         Page::Pair => self.pair_page(ui),
                                         Page::Devices => self.devices_page(ui),
+                                        Page::FileTransfers => self.file_transfers_page(ui),
                                         Page::Settings => self.settings_page(ui),
                                         Page::Diagnostics => self.diagnostics_page(ui),
                                     }
@@ -2536,6 +2674,22 @@ fn start_backend(
     }
 }
 
+fn diagnostic_readout(ui: &mut egui::Ui, label: &str, value: &str, p: theme::Palette) {
+    ui.vertical(|ui| {
+        ui.set_min_width(150.0);
+        ui.label(
+            RichText::new(label)
+                .font(theme::regular(12.0))
+                .color(p.text_dim()),
+        );
+        ui.label(
+            RichText::new(value)
+                .font(theme::semibold(14.0))
+                .color(p.text()),
+        );
+    });
+}
+
 fn normalized_fingerprint(input: &str) -> Option<String> {
     let input = input.trim();
     let mut bytes = input.split(':');
@@ -2663,6 +2817,7 @@ fn main() -> eframe::Result {
                 if let Some(name) = args.next() {
                     initial_page = match name.as_str() {
                         "devices" => Page::Devices,
+                        "file-transfers" => Page::FileTransfers,
                         "pair" => Page::Pair,
                         "settings" => Page::Settings,
                         "diagnostics" => Page::Diagnostics,

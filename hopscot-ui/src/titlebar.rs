@@ -17,7 +17,7 @@ const NOTCH_PAD_EDGE: f32 = 4.0;
 const NOTCH_PAD_IN: f32 = 8.0;
 const NOTCH_FLARE: f32 = 8.0;
 const BUTTONS_W: f32 = 3.0 * NOTCH_BUTTON.x + 2.0 * NOTCH_GAP;
-const DRAG_STRIP_H: f32 = 36.0;
+pub(crate) const DRAG_STRIP_H: f32 = 36.0;
 const EDGE: f32 = 5.0;
 const CORNER: f32 = 14.0;
 
@@ -185,7 +185,7 @@ pub fn release_drag_button(ctx: &egui::Context, raw: &mut egui::RawInput) {
                 pos,
                 button: egui::PointerButton::Primary,
                 pressed: false,
-                modifiers: raw.modifiers,
+                modifiers: ctx.input(|input| input.modifiers),
             },
         );
     }

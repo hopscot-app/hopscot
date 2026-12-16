@@ -187,6 +187,7 @@ impl EditDraft {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PreviewPage {
     Devices,
+    FileTransfers,
     Settings,
 }
 
@@ -312,6 +313,7 @@ pub(crate) fn run_settings() -> eframe::Result {
 fn run_page(initial: PreviewPage) -> eframe::Result {
     let title = match initial {
         PreviewPage::Devices => "Hopscot · Devices preview",
+        PreviewPage::FileTransfers => "Hopscot · File transfers preview",
         PreviewPage::Settings => "Hopscot · Settings preview",
     };
     let options = eframe::NativeOptions {
@@ -461,7 +463,11 @@ impl Preview {
                                 let (heading, subtitle) = match self.page {
                                     PreviewPage::Devices => (
                                         "Devices",
-                                        "Arrange displays, manage paired computers, sync clipboards, and transfer files.",
+                                        "Arrange displays, manage paired computers, and sync clipboards.",
+                                    ),
+                                    PreviewPage::FileTransfers => (
+                                        "File transfers",
+                                        "Send and receive files over your local network.",
                                     ),
                                     PreviewPage::Settings => (
                                         "Settings",
@@ -490,6 +496,14 @@ impl Preview {
                                 .clicked()
                                 {
                                     self.page = PreviewPage::Settings;
+                                }
+                                if widgets::chip(
+                                    ui,
+                                    "File transfers",
+                                    self.page == PreviewPage::FileTransfers,
+                                    p,
+                                ).clicked() {
+                                    self.page = PreviewPage::FileTransfers;
                                 }
                                 if widgets::chip(
                                     ui,
@@ -531,8 +545,8 @@ impl Preview {
 
                                 // Section 1: Screen arrangement + integrated Device Management panel
                                 self.arrangement_and_device_panel(ui, None);
-
-                                // Section 2: File transfers
+                            }
+                            PreviewPage::FileTransfers => {
                                 self.transfers
                                     .show_inline(ui, &self.devices, p, &mut self.icons);
                             }
@@ -1107,6 +1121,7 @@ pub(crate) fn config_text_input(
         input
             .font(theme::regular(14.0))
             .text_color(p.text())
+            .align(egui::Align2::LEFT_CENTER)
             .frame(frame),
     );
     if field.has_focus() {

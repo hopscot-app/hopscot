@@ -5,6 +5,24 @@
 Each instance of Hopscot can emit and receive events, where
 an event is either a mouse or keyboard event for now.
 
+## Desktop input settings
+
+Settings shows the daemon's configured release shortcut and offers capture and
+emulation retries when the corresponding input backend is disabled. The Devices
+page previews crossing animation edits locally. Apply saves both profiles to
+`crossing_effects` in the daemon config and updates the active animation without
+a restart. Shared profiles still follow the existing paired ownership and mutual
+approval rules.
+
+Apply port in Settings binds the new input port and saves it in the daemon
+configuration. A failed bind leaves the previous port and receiving state in
+place. After a successful port change, enable receiving again on the File
+transfers page. Paired computers must use the new port for this device.
+
+The File transfers page keeps staged files when switching between Send and
+Receive. The daemon supplies receiving status, recent transfers, and paths to
+completed local files. This display metadata stays on the local GUI connection.
+
 The general Architecture is shown in the following flow chart:
 ```mermaid
 graph TD

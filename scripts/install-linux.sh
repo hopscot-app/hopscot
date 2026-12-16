@@ -29,9 +29,9 @@ cleanup() {
 trap cleanup EXIT
 
 find_local_root() {
-    if [[ -x "$script_dir/hopscot" ]]; then
+    if [[ -f "$script_dir/hopscot" && -x "$script_dir/hopscot" ]]; then
         echo "$script_dir"
-    elif [[ -x "$root_dir/target/release/hopscot" ]]; then
+    elif [[ -f "$root_dir/target/release/hopscot" && -x "$root_dir/target/release/hopscot" ]]; then
         echo "$root_dir"
     else
         return 1
@@ -80,9 +80,9 @@ PY
     payload_dir=$(dirname "$(find "$tmp_dir" -maxdepth 3 -type f -name 'hopscot' | head -n1)")
 fi
 
-if [[ -x "$payload_dir/hopscot" ]]; then
+if [[ -f "$payload_dir/hopscot" && -x "$payload_dir/hopscot" ]]; then
     binary="$payload_dir/hopscot"
-elif [[ -x "$payload_dir/target/release/hopscot" ]]; then
+elif [[ -f "$payload_dir/target/release/hopscot" && -x "$payload_dir/target/release/hopscot" ]]; then
     binary="$payload_dir/target/release/hopscot"
 else
     echo "Hopscot binary not found." >&2
@@ -90,9 +90,9 @@ else
 fi
 
 ui_binary=""
-if [[ -x "$payload_dir/hopscot-ui" ]]; then
+if [[ -f "$payload_dir/hopscot-ui" && -x "$payload_dir/hopscot-ui" ]]; then
     ui_binary="$payload_dir/hopscot-ui"
-elif [[ -x "$payload_dir/hopscot-ui/target/release/hopscot-ui" ]]; then
+elif [[ -f "$payload_dir/hopscot-ui/target/release/hopscot-ui" && -x "$payload_dir/hopscot-ui/target/release/hopscot-ui" ]]; then
     ui_binary="$payload_dir/hopscot-ui/target/release/hopscot-ui"
 fi
 

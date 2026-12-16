@@ -95,6 +95,7 @@ fn transfer_status_and_events_round_trip_across_all_states() {
                 Vec::new()
             },
             detail: (state == TransferState::Failed).then(|| "transfer expired".into()),
+            local: None,
         };
 
         let raw_status = serde_json::to_string(&status).unwrap();
@@ -165,7 +166,9 @@ fn frontend_capabilities_defaults_and_round_trip() {
         pairing_codes: true,
         manual_peers: true,
         clipboard_sync: true,
+        clipboard_trust: true,
         file_transfer: true,
+        input_settings: true,
     };
     let json = serde_json::to_string(&FrontendEvent::Capabilities(full_caps)).unwrap();
     let decoded: FrontendEvent = serde_json::from_str(&json).unwrap();
@@ -246,6 +249,7 @@ mod unix_socket_contract {
             files: 1,
             names: vec!["hello.txt".into()],
             detail: None,
+            local: None,
         };
 
         let expected_receiver = receiver_state.clone();
@@ -329,4 +333,26 @@ mod unix_socket_contract {
 
         server.join().unwrap();
     }
+}
+
+#[test]
+fn clipboard_trust_keeps_identity_scoped_to_the_selected_handle() {
+    use lan_mouse_ipc::ClipboardTrust;
+    let request = FrontendRequest::GetClipboardTrust(7);
+    assert_eq!(
+        serde_json::from_str::<FrontendRequest>(&serde_json::to_string(&request).unwrap()).unwrap(),
+        request
+    );
+    let trust = ClipboardTrust {
+        handle: 7,
+        verified: Some("peer-key".into()),
+        configured: true,
+        configured_here: false,
+        configured_fingerprint: None,
+        candidates: vec![("peer-key".into(), "Notebook".into())],
+    };
+    let event = FrontendEvent::ClipboardTrust(trust.clone());
+    let decoded =
+        serde_json::from_str::<FrontendEvent>(&serde_json::to_string(&event).unwrap()).unwrap();
+    assert!(matches!(decoded, FrontendEvent::ClipboardTrust(actual) if actual == trust));
 }

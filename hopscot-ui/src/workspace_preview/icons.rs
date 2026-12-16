@@ -32,6 +32,7 @@ pub(crate) enum IconKind {
     Unknown,
     Bundled(&'static str, &'static str),
     SettingsSvg(&'static str, &'static str),
+    TransferSvg(&'static str, &'static str),
 }
 
 macro_rules! settings_icon {
@@ -69,6 +70,7 @@ impl IconKind {
         match self {
             Self::Bundled(_, _) => EFFECT_ICON_SIZE,
             Self::SettingsSvg(_, _) => 26.0,
+            Self::TransferSvg(_, _) => 18.0,
             _ => standard,
         }
     }
@@ -101,7 +103,7 @@ impl IconKind {
             Self::MacOs => "svg-os-macos",
             Self::Android => "svg-os-android",
             Self::Unknown => "unknown-os",
-            Self::Bundled(key, _) | Self::SettingsSvg(key, _) => key,
+            Self::Bundled(key, _) | Self::SettingsSvg(key, _) | Self::TransferSvg(key, _) => key,
         }
     }
 
@@ -118,7 +120,7 @@ impl IconKind {
             Self::MacOs => include_str!("../../../macos-svgrepo-com.svg"),
             Self::Android => include_str!("../../../android-mono.svg"),
             Self::Unknown => unreachable!("Unknown platforms use the monitor glyph"),
-            Self::Bundled(_, svg) | Self::SettingsSvg(_, svg) => svg,
+            Self::Bundled(_, svg) | Self::SettingsSvg(_, svg) | Self::TransferSvg(_, svg) => svg,
         }
     }
 }

@@ -5,14 +5,14 @@ mod tls;
 
 use std::{
     collections::{HashMap, HashSet},
-    net::SocketAddr,
+    net::{IpAddr, SocketAddr},
     path::PathBuf,
     sync::{Arc, Mutex, RwLock},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use lan_mouse_ipc::{
-    TransferCommand, TransferReceiverState, TransferState as State, TransferStatus as Status,
+    LocalTransferInfo, TransferCommand, TransferReceiverState, TransferState as State, TransferStatus as Status,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -41,6 +41,7 @@ struct Transfers {
     listener_generation: u64,
     incoming: HashMap<String, Incoming>,
     outgoing: Option<Outgoing>,
+    sent_history: Vec<Status>,
 }
 
 struct Receiver {
@@ -103,6 +104,7 @@ impl FileTransfer {
             if let Some(outgoing) = &inner.outgoing {
                 statuses.push(outgoing.status.clone());
             }
+            statuses.extend(inner.sent_history.iter().cloned());
             statuses.sort_by(|a, b| a.id.cmp(&b.id));
             (receiver, statuses, expired)
         };
@@ -281,7 +283,7 @@ impl FileTransfer {
         self.state().1
     }
 
-    fn offer(&self, peer: &str, manifest: Manifest) -> Result<Status, String> {
+    fn offer(&self, peer: &str, manifest: Manifest, peer_ip: Option<IpAddr>) -> Result<Status, String> {
         manifest.validate()?;
         let (result, expired) = {
             let mut inner = self.0.inner.lock().expect("transfers");
@@ -308,13 +310,14 @@ impl FileTransfer {
                 } else {
                     new_id().map(|id| {
                         let mut status = new_status(id.clone(), peer.to_owned(), State::Incoming);
+                        status.local.as_mut().unwrap().peer_ip = peer_ip;
                         status.total = manifest.entries.iter().map(|entry| entry.size).sum();
                         status.names = manifest
                             .entries
                             .iter()
                             .filter(|entry| !entry.path.contains('/'))
                             .take(8)
-                            .map(|entry| entry.path.clone())
+                            .map(|entry| if entry.directory { format!("{}/", entry.path) } else { entry.path.clone() })
                             .collect();
                         status.files = manifest
                             .entries
@@ -477,7 +480,12 @@ impl FileTransfer {
             let job = inner.incoming.get_mut(&id).expect("active transfer");
             job.finalizing = false;
             match result {
-                Ok(_) => job.status.state = State::Completed,
+                Ok(path) => {
+                    job.status.state = State::Completed;
+                    let local = job.status.local.as_mut().expect("local incoming transfer");
+                    local.local_path = Some(path);
+                    local.completed_at = Some(unix_time());
+                }
                 Err(_) => {
                     job.status.state = State::Failed;
                     job.status.detail = Some("could not publish completed files".into());
@@ -551,8 +559,18 @@ impl FileTransfer {
             {
                 return Err("another outgoing transfer is active".into());
             }
+            if let Some(previous) = inner.outgoing.take() {
+                if inner.sent_history.len() >= HISTORY - 1 {
+                    inner.sent_history.remove(0);
+                }
+                inner.sent_history.push(previous.status);
+            }
+            let mut status = new_status(id.clone(), peer.clone(), State::Waiting);
+            let local = status.local.as_mut().expect("local outgoing transfer");
+            local.peer_ip = Some(address.ip());
+            local.local_path = paths.first().cloned();
             inner.outgoing = Some(Outgoing {
-                status: new_status(id.clone(), peer.clone(), State::Waiting),
+                status,
                 stop: stop.clone(),
             });
         }
@@ -578,6 +596,9 @@ impl FileTransfer {
             if let Some(job) = inner.outgoing.as_mut().filter(|job| job.status.id == id) {
                 let before = job.status.clone();
                 update(&mut job.status);
+                if before.state != State::Completed && job.status.state == State::Completed {
+                    job.status.local.as_mut().expect("local outgoing transfer").completed_at = Some(unix_time());
+                }
                 job.status != before
             } else {
                 false
@@ -652,6 +673,10 @@ fn new_id() -> Result<String, String> {
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
+fn unix_time() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
 fn new_status(id: String, peer: String, state: State) -> Status {
     Status {
         id,
@@ -662,6 +687,12 @@ fn new_status(id: String, peer: String, state: State) -> Status {
         files: 0,
         names: Vec::new(),
         detail: None,
+        local: Some(LocalTransferInfo {
+            incoming: state == State::Incoming,
+            peer_ip: None,
+            local_path: None,
+            completed_at: None,
+        }),
     }
 }
 

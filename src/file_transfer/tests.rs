@@ -154,7 +154,7 @@ async fn receiver_cancel_removes_an_accepted_stage() {
 
     let offer = pair
         .receiver
-        .offer(&pair.sender_fingerprint, manifest)
+        .offer(&pair.sender_fingerprint, manifest, None)
         .unwrap();
     pair.receiver.accept(&offer.id).await.unwrap();
     assert_eq!(fs::read_dir(pair.destination.path()).unwrap().count(), 1);
@@ -190,7 +190,7 @@ async fn disable_during_transferring_cancels_upload_and_removes_stage() {
     };
     let offer = pair
         .receiver
-        .offer(&pair.sender_fingerprint, manifest)
+        .offer(&pair.sender_fingerprint, manifest, None)
         .unwrap();
     assert!(updates.has_changed().unwrap());
     updates.borrow_and_update();
@@ -323,7 +323,7 @@ async fn notifier_fires_on_lifecycle_expire_and_peer_revocation() {
     // Offer -> Accept -> Decline/Cancel
     let offer = pair
         .receiver
-        .offer(&pair.sender_fingerprint, manifest.clone())
+        .offer(&pair.sender_fingerprint, manifest.clone(), None)
         .unwrap();
     assert!(updates.has_changed().unwrap());
     updates.borrow_and_update();
@@ -337,7 +337,7 @@ async fn notifier_fires_on_lifecycle_expire_and_peer_revocation() {
     // Offer -> Expire
     let expiring = pair
         .receiver
-        .offer(&pair.sender_fingerprint, manifest.clone())
+        .offer(&pair.sender_fingerprint, manifest.clone(), None)
         .unwrap();
     assert!(updates.has_changed().unwrap());
     updates.borrow_and_update();
@@ -365,7 +365,7 @@ async fn notifier_fires_on_lifecycle_expire_and_peer_revocation() {
     // Offer -> Revoke peer via set_peers
     let revoked = pair
         .receiver
-        .offer(&pair.sender_fingerprint, manifest)
+        .offer(&pair.sender_fingerprint, manifest, None)
         .unwrap();
     assert!(updates.has_changed().unwrap());
     updates.borrow_and_update();
@@ -502,7 +502,7 @@ async fn aborted_upload_marks_failed_notifies_and_removes_stage() {
     };
     let offer = pair
         .receiver
-        .offer(&pair.sender_fingerprint, manifest)
+        .offer(&pair.sender_fingerprint, manifest, None)
         .unwrap();
     pair.receiver.accept(&offer.id).await.unwrap();
     updates.borrow_and_update();

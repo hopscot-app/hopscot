@@ -61,31 +61,47 @@ impl CloseMode {
     }
 
     pub fn load() -> Self {
-        let Some(path) = ui_prefs_dir().map(|dir| dir.join("ui.toml")) else {
-            return Self::NormalHideToTray;
-        };
-        let Ok(contents) = fs::read_to_string(path) else {
-            return Self::NormalHideToTray;
-        };
-        for line in contents.lines() {
-            if let Some(value) = line.strip_prefix("close_mode") {
-                let value = value.trim_start().strip_prefix('=').unwrap_or(value).trim();
-                let unquoted = value.trim_matches('"');
-                return Self::parse(unquoted);
-            }
-        }
-        Self::NormalHideToTray
+        Self::parse(&load_ui_pref("close_mode").unwrap_or_default())
     }
 
     pub fn save(self) {
-        let Some(path) = ui_prefs_dir().map(|dir| dir.join("ui.toml")) else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(path, format!("close_mode = \"{}\"\n", self.as_str()));
+        let _ = save_ui_pref("close_mode", &format!("\"{}\"", self.as_str()));
     }
+}
+
+pub(crate) fn load_ui_pref(key: &str) -> Option<String> {
+    let contents = fs::read_to_string(ui_prefs_dir()?.join("ui.toml")).ok()?;
+    contents.lines().find_map(|line| {
+        let (name, value) = line.split_once('=')?;
+        (name.trim() == key).then(|| value.trim().trim_matches('"').to_owned())
+    })
+}
+
+pub(crate) fn save_ui_pref(key: &str, value: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    let Some(dir) = ui_prefs_dir() else {
+        return Ok(());
+    };
+    let path = dir.join("ui.toml");
+    let contents = match fs::read_to_string(&path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error),
+    };
+    fs::create_dir_all(&dir)?;
+    let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+    for line in contents.lines() {
+        if !line
+            .split_once('=')
+            .is_some_and(|(name, _)| name.trim() == key)
+        {
+            writeln!(file, "{line}")?;
+        }
+    }
+    writeln!(file, "{key} = {value}")?;
+    file.persist(path)?;
+    Ok(())
 }
 
 pub(crate) fn ui_prefs_dir() -> Option<PathBuf> {

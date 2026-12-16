@@ -48,7 +48,7 @@ pub(super) async fn listen(
             _ = stop.cancelled() => return,
             _ = cleanup.tick() => service.expire(),
             accepted = socket.accept() => {
-                let Ok((tcp, _)) = accepted else {
+                let Ok((tcp, address)) = accepted else {
                     sleep(Duration::from_millis(200)).await;
                     continue;
                 };
@@ -59,7 +59,7 @@ pub(super) async fn listen(
                     let Ok(Ok(tls)) = timeout(IO_TIMEOUT, acceptor.accept(tcp)).await else { return; };
                     let Some(cert) = tls.get_ref().1.peer_certificates().and_then(|chain| chain.first()) else { return; };
                     let peer = crate::crypto::generate_fingerprint(cert.as_ref());
-                    let handler = hyper::service::service_fn(|request| serve(request, &service, &peer));
+                    let handler = hyper::service::service_fn(|request| serve(request, &service, &peer, address.ip()));
                     let mut http = server::Builder::new();
                     http.timer(TokioTimer::new()).header_read_timeout(IO_TIMEOUT).max_headers(32).max_buf_size(BUFFER);
                     tokio::select! {
@@ -76,6 +76,7 @@ async fn serve(
     request: Request<Incoming>,
     service: &FileTransfer,
     peer: &str,
+    peer_ip: std::net::IpAddr,
 ) -> Result<Response<Body>, Infallible> {
     if !service.is_paired(peer) {
         return Ok(error(StatusCode::FORBIDDEN, "peer is not authorized"));
@@ -96,7 +97,7 @@ async fn serve(
             let body = Limited::new(request.into_body(), length as usize);
             match timeout(IO_TIMEOUT, body.collect()).await {
                 Ok(Ok(payload)) => match serde_json::from_slice::<Manifest>(&payload.to_bytes()) {
-                    Ok(manifest) => service.offer(peer, manifest),
+                    Ok(manifest) => service.offer(peer, manifest, Some(peer_ip)),
                     Err(_) => Err("invalid manifest".into()),
                 },
                 _ => Err("manifest body was incomplete".into()),
@@ -125,6 +126,7 @@ async fn serve(
         Ok(mut status) => {
             // Only metadata held by both sides belongs on the wire.
             status.detail = None;
+            status.local = None;
             status.names.clear();
             json(&status)
         }
@@ -442,7 +444,7 @@ pub(super) async fn send_files(
             .iter()
             .filter(|entry| !entry.path.contains('/'))
             .take(8)
-            .map(|entry| entry.path.clone())
+            .map(|entry| if entry.directory { format!("{}/", entry.path) } else { entry.path.clone() })
             .collect();
     });
     let mut client = tokio::select! {

@@ -1,36 +1,94 @@
-//! Build crossing presets for the daemon's TOML config and preview all 18 effects on demand.
+//! Edit and preview the daemon's crossing presets.
 
-use std::time::Instant;
+mod color_picker;
 
+use std::{ops::RangeInclusive, time::Instant};
+
+use crate::workspace_preview::{
+    choice_popup,
+    icons::{EFFECT_ICON_SIZE, IconCache, IconKind, effect_icon},
+    picker_row,
+};
 use egui::{Color32, ColorImage, Rect, RichText, Stroke, TextureHandle, Ui, pos2, vec2};
-use hopscot_ui::{theme::{self, Palette}, widgets};
+use hopscot_ui::{
+    theme::{self, Palette},
+    widgets,
+};
 use input_emulation::{
-    ApertureSettings, CrossingPreset, CrossingPreview, CrossingStyle, Edge, EdgeLightSettings,
+    ApertureSettings, CrossingMode, CrossingPreset, CrossingPreview, CrossingSettings,
+    CrossingStyle, Edge, EdgeLightSettings,
 };
 
-const EFFECTS: [(CrossingStyle, &str, &str); 19] = [
-    (CrossingStyle::Off, "Off", "off"),
-    (CrossingStyle::Glow, "Glow", "glow"),
-    (CrossingStyle::Beam, "Beam", "beam"),
-    (CrossingStyle::Aperture, "Aperture", "aperture"),
-    (CrossingStyle::Skin, "Skin", "skin"),
-    (CrossingStyle::Film, "Film", "film"),
-    (CrossingStyle::Rupture, "Rupture", "rupture"),
-    (CrossingStyle::Flint, "Flint", "flint"),
-    (CrossingStyle::Filings, "Filings", "filings"),
-    (CrossingStyle::Discharge, "Discharge", "discharge"),
-    (CrossingStyle::Rule, "Rule", "rule"),
-    (CrossingStyle::Gauge, "Gauge", "gauge"),
-    (CrossingStyle::Rangefinder, "Rangefinder", "rangefinder"),
-    (CrossingStyle::Crease, "Crease", "crease"),
-    (CrossingStyle::Pleat, "Pleat", "pleat"),
-    (CrossingStyle::Concertina, "Concertina", "concertina"),
-    (CrossingStyle::Thread, "Thread", "thread"),
-    (CrossingStyle::Weave, "Weave", "weave"),
-    (CrossingStyle::Jacquard, "Jacquard", "jacquard"),
+const EFFECTS: [(CrossingStyle, &str, IconKind); 19] = [
+    (CrossingStyle::Off, "Off", effect_icon!("disabled/off")),
+    (CrossingStyle::Glow, "Glow", effect_icon!("light/glow")),
+    (CrossingStyle::Beam, "Beam", effect_icon!("light/beam")),
+    (
+        CrossingStyle::Aperture,
+        "Aperture",
+        effect_icon!("light/aperture"),
+    ),
+    (CrossingStyle::Skin, "Skin", effect_icon!("membrane/skin")),
+    (CrossingStyle::Film, "Film", effect_icon!("membrane/film")),
+    (
+        CrossingStyle::Rupture,
+        "Rupture",
+        effect_icon!("membrane/rupture"),
+    ),
+    (CrossingStyle::Flint, "Flint", effect_icon!("sparks/flint")),
+    (
+        CrossingStyle::Filings,
+        "Filings",
+        effect_icon!("sparks/filings"),
+    ),
+    (
+        CrossingStyle::Discharge,
+        "Discharge",
+        effect_icon!("sparks/discharge"),
+    ),
+    (CrossingStyle::Rule, "Rule", effect_icon!("instrument/rule")),
+    (
+        CrossingStyle::Gauge,
+        "Gauge",
+        effect_icon!("instrument/gauge"),
+    ),
+    (
+        CrossingStyle::Rangefinder,
+        "Rangefinder",
+        effect_icon!("instrument/rangefinder"),
+    ),
+    (
+        CrossingStyle::Crease,
+        "Crease",
+        effect_icon!("folio/crease"),
+    ),
+    (CrossingStyle::Pleat, "Pleat", effect_icon!("folio/pleat")),
+    (
+        CrossingStyle::Concertina,
+        "Concertina",
+        effect_icon!("folio/concertina"),
+    ),
+    (
+        CrossingStyle::Thread,
+        "Thread",
+        effect_icon!("selvedge/thread"),
+    ),
+    (
+        CrossingStyle::Weave,
+        "Weave",
+        effect_icon!("selvedge/weave"),
+    ),
+    (
+        CrossingStyle::Jacquard,
+        "Jacquard",
+        effect_icon!("selvedge/jacquard"),
+    ),
 ];
 
 const SEAM_HIT_WIDTH: f32 = 10.0;
+const FIELD_LABEL_WIDTH: f32 = 132.0;
+const FIELD_VALUE_WIDTH: f32 = 56.0;
+const HEADER_HEIGHT: f32 = 44.0;
 
 #[derive(Clone, Copy)]
 struct Trigger {
@@ -42,6 +100,9 @@ struct Trigger {
 pub(crate) struct Design {
     individual: bool,
     profiles: [CrossingPreset; 2],
+    last_enabled_styles: [CrossingStyle; 2],
+    applied: Option<CrossingSettings>,
+    saving: bool,
     play: Option<Trigger>,
     near_seam: bool,
     previous_side: Option<bool>,
@@ -56,6 +117,9 @@ impl Default for Design {
         Self {
             individual: false,
             profiles: [CrossingPreset::default(), CrossingPreset::default()],
+            last_enabled_styles: [CrossingStyle::default(); 2],
+            applied: None,
+            saving: false,
             play: None,
             near_seam: false,
             previous_side: None,
@@ -72,157 +136,367 @@ impl Default for Design {
 }
 
 impl Design {
-    pub(crate) fn show(&mut self, ui: &mut Ui, palette: Palette) -> bool {
-        ui.label(
-            RichText::new("Crossing animation")
-                .font(theme::bold(17.0))
-                .color(palette.text()),
-        );
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "Draft only — editing controls or copying TOML does not apply changes to the running daemon. Merge the exported [crossing_effects] tables into config.toml.",
-            )
-            .font(theme::regular(12.0))
-            .color(palette.text_dim()),
-        );
-        ui.add_space(10.0);
-
-        ui.horizontal_wrapped(|ui| {
-            if widgets::chip(ui, "Shared", !self.individual, palette).clicked() {
-                self.individual = false;
-            }
-            if widgets::chip(ui, "Individual", self.individual, palette).clicked() {
-                self.individual = true;
-            }
-        });
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(if self.individual {
-                "Individual settings apply only to this computer."
+    pub(crate) fn settings(&self) -> CrossingSettings {
+        CrossingSettings {
+            mode: if self.individual {
+                CrossingMode::Individual
             } else {
-                "The computer that displayed the pairing code owns the shared preset after both computers approve sharing."
+                CrossingMode::Shared
+            },
+            shared: self.profiles[0],
+            individual: self.profiles[1],
+        }
+    }
+
+    pub(crate) fn load(&mut self, settings: CrossingSettings) {
+        if self
+            .applied
+            .is_none_or(|applied| applied == self.settings())
+        {
+            self.individual = settings.mode == CrossingMode::Individual;
+            self.profiles = [settings.shared, settings.individual];
+        }
+        self.applied = Some(settings);
+    }
+
+    pub(crate) fn save_finished(&mut self, settings: Option<CrossingSettings>) {
+        self.saving = false;
+        if let Some(settings) = settings {
+            self.applied = Some(settings);
+        }
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        palette: Palette,
+        icons: &mut IconCache,
+        service_ready: bool,
+    ) -> bool {
+        if ui.available_width() >= 720.0 {
+            ui.columns(2, |columns| {
+                let editor = self.editor(&mut columns[0], palette, icons, service_ready);
+                self.preview_canvas(
+                    &mut columns[1],
+                    palette,
+                    icons,
+                    editor.response.rect.height(),
+                    editor.inner.1,
+                );
+                editor.inner.0
             })
-            .font(theme::regular(11.5))
-            .color(palette.text_faint()),
-        );
-        ui.add_space(10.0);
+        } else {
+            let editor = self.editor(ui, palette, icons, service_ready);
+            ui.add_space(16.0);
+            self.preview_canvas(ui, palette, icons, 290.0, editor.inner.1);
+            editor.inner.0
+        }
+    }
 
-        let profile = &mut self.profiles[usize::from(self.individual)];
-        let current_name = EFFECTS
-            .iter()
-            .find(|(style, _, _)| *style == profile.style)
-            .map_or("Off", |(_, name, _)| *name);
-        let mut trigger_preview = false;
-
-        ui.horizontal_wrapped(|ui| {
-            egui::ComboBox::from_id_salt("crossing-style")
-                .width(180.0)
-                .selected_text(current_name)
-                .show_ui(ui, |ui| {
-                    for &(style, name, _) in &EFFECTS {
-                        if ui.selectable_value(&mut profile.style, style, name).changed() {
-                            trigger_preview = true;
-                        }
-                    }
-                });
-            let idx = EFFECTS
-                .iter()
-                .position(|(style, _, _)| *style == profile.style)
-                .unwrap_or(0);
-            if ui.add_enabled(idx > 0, egui::Button::new("Previous")).clicked() {
-                profile.style = EFFECTS[idx - 1].0;
-                trigger_preview = true;
+    fn editor(
+        &mut self,
+        ui: &mut Ui,
+        palette: Palette,
+        icons: &mut IconCache,
+        service_ready: bool,
+    ) -> egui::InnerResponse<(bool, bool)> {
+        ui.vertical(|ui| {
+            ui.allocate_ui_with_layout(
+                vec2(ui.available_width(), HEADER_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.label(
+                        RichText::new("Crossing animation")
+                            .font(theme::bold(17.0))
+                            .color(palette.text()),
+                    );
+                },
+            );
+            ui.add_space(8.0);
+            let mode = ui
+                .allocate_ui(vec2(264.0, 44.0), |ui| {
+                    widgets::segmented_tabs_with_icons(
+                        ui,
+                        "crossing-profile-tabs",
+                        usize::from(self.individual),
+                        &[
+                            ("Shared", effect_icon!("actions-modes/shared")),
+                            ("Individual", effect_icon!("actions-modes/individual")),
+                        ],
+                        palette,
+                        EFFECT_ICON_SIZE,
+                        |ui, center, icon, color| {
+                            icons.paint_at(
+                                ui.ctx(),
+                                ui.painter(),
+                                center,
+                                EFFECT_ICON_SIZE,
+                                icon,
+                                color,
+                            );
+                        },
+                    )
+                })
+                .inner;
+            if let Some(mode) = mode {
+                self.individual = mode == 1;
             }
-            if ui
-                .add_enabled(idx + 1 < EFFECTS.len(), egui::Button::new("Next"))
-                .clicked()
-            {
-                profile.style = EFFECTS[idx + 1].0;
-                trigger_preview = true;
-            }
-        });
+            ui.label(
+                RichText::new(if self.individual {
+                    "Applies only to this computer."
+                } else {
+                    "Uses the pairing initiator’s preset after both computers approve sharing."
+                })
+                .font(theme::regular(12.0))
+                .color(palette.text_dim()),
+            );
+            ui.add_space(10.0);
 
-        ui.add_space(10.0);
-        if profile.style != CrossingStyle::Off {
-            let (appearance, size, outline, size_label, outline_label) =
-                effect_fields_mut(profile, profile.style);
+            let profile_index = usize::from(self.individual);
+            let profile = &mut self.profiles[profile_index];
+            let mut trigger_preview = mode.is_some();
             ui.horizontal(|ui| {
-                ui.label("Color");
-                if ui.color_edit_button_srgb(&mut appearance.color).changed() {
+                let idx = EFFECTS
+                    .iter()
+                    .position(|(style, _, _)| *style == profile.style)
+                    .unwrap_or(0);
+                if ui
+                    .add_enabled_ui(idx > 0, |ui| {
+                        icons.icon_button(
+                            ui,
+                            "Previous preset",
+                            effect_icon!("actions-modes/previous"),
+                            39.0,
+                            palette,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    profile.style = EFFECTS[idx - 1].0;
+                    trigger_preview = true;
+                }
+
+                let (_, name, icon) = EFFECTS
+                    .iter()
+                    .find(|effect| effect.0 == profile.style)
+                    .copied()
+                    .unwrap_or(EFFECTS[0]);
+                let picker_width = (ui.available_width() - 49.0).clamp(150.0, 244.0);
+                let trigger = ui
+                    .allocate_ui(vec2(picker_width, 39.0), |ui| {
+                        picker_row(ui, name, Some((icons, icon)), false, true, palette)
+                    })
+                    .inner;
+                choice_popup(&trigger, palette).show(|ui| {
+                    ui.set_width(trigger.rect.width() - 12.0);
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .show(ui, |ui| {
+                            for &(style, name, icon) in &EFFECTS {
+                                if picker_row(
+                                    ui,
+                                    name,
+                                    Some((icons, icon)),
+                                    style == profile.style,
+                                    false,
+                                    palette,
+                                )
+                                .clicked()
+                                {
+                                    trigger_preview |= profile.style != style;
+                                    profile.style = style;
+                                    ui.close();
+                                }
+                            }
+                        });
+                });
+                if ui
+                    .add_enabled_ui(idx + 1 < EFFECTS.len(), |ui| {
+                        icons.icon_button(
+                            ui,
+                            "Next preset",
+                            effect_icon!("actions-modes/next"),
+                            39.0,
+                            palette,
+                        )
+                    })
+                    .inner
+                    .clicked()
+                {
+                    profile.style = EFFECTS[idx + 1].0;
                     trigger_preview = true;
                 }
             });
-            ui.add_space(6.0);
-            let max_size = if size_label == "Width" { 2.0 } else { 1.5 };
-            for (value, range, label) in [
-                (&mut appearance.brightness, 0.0..=1.0, "Brightness"),
-                (&mut appearance.duration, 0.5..=2.0, "Duration ×"),
-                (size, 0.5..=max_size, size_label),
-                (outline, 0.5..=2.0, outline_label),
-            ] {
-                if ui
-                    .add(egui::Slider::new(value, range).fixed_decimals(2).text(label))
-                    .changed()
-                {
-                    trigger_preview = true;
-                }
+
+            ui.add_space(8.0);
+            let enabled = profile.style != CrossingStyle::Off;
+            if enabled {
+                self.last_enabled_styles[profile_index] = profile.style;
             }
-        } else {
-            ui.label(
-                RichText::new("Crossing animations are disabled for this profile.")
-                    .font(theme::regular(12.0))
-                    .color(palette.text_dim()),
-            );
-        }
-
-        ui.add_space(10.0);
-        let copy = ui
-            .horizontal_wrapped(|ui| {
-                if profile.style != CrossingStyle::Off
-                    && widgets::pill(ui, "Reset effect", None, false, palette).clicked()
-                {
-                    let (appearance, size, outline, _, _) =
-                        effect_fields_mut(profile, profile.style);
-                    *appearance = Default::default();
-                    *size = 1.0;
-                    *outline = 1.0;
-                    trigger_preview = true;
+            ui.add_enabled_ui(enabled, |ui| {
+                let (appearance, size, outline, size_label, outline_label) =
+                    effect_fields_mut(profile, self.last_enabled_styles[profile_index]);
+                ui.horizontal(|ui| {
+                    field_label(ui, "Color", effect_icon!("controls/color"), icons, palette);
+                    trigger_preview |= color_picker::show(ui, &mut appearance.color, palette);
+                });
+                let edge_light = size_label == "Width";
+                let (size_icon, outline_icon, max_size) = if edge_light {
+                    (
+                        effect_icon!("controls/width"),
+                        effect_icon!("controls/falloff"),
+                        2.0,
+                    )
+                } else {
+                    (
+                        effect_icon!("controls/size"),
+                        effect_icon!("controls/outline"),
+                        1.5,
+                    )
+                };
+                for (value, range, label, icon) in [
+                    (
+                        &mut appearance.brightness,
+                        0.0..=1.0,
+                        "Brightness",
+                        effect_icon!("controls/brightness"),
+                    ),
+                    (
+                        &mut appearance.duration,
+                        0.5..=2.0,
+                        "Duration ×",
+                        effect_icon!("controls/duration"),
+                    ),
+                    (size, 0.5..=max_size, size_label, size_icon),
+                    (outline, 0.5..=2.0, outline_label, outline_icon),
+                ] {
+                    trigger_preview |= effect_slider(ui, label, icon, icons, value, range, palette);
                 }
-                if widgets::pill(ui, "Preview", None, false, palette).clicked() {
-                    trigger_preview = true;
-                }
-                widgets::pill(ui, "Copy preset TOML", Some(theme::glyph::COPY), true, palette)
-                    .clicked()
-            })
-            .inner;
-
-        if copy {
-            ui.ctx().copy_text(self.toml());
-        }
-
-        ui.add_space(12.0);
-        self.preview_canvas(ui, palette, trigger_preview);
-        copy
+            });
+            ui.add_space(10.0);
+            let apply = ui
+                .horizontal_wrapped(|ui| {
+                    let profile = &mut self.profiles[usize::from(self.individual)];
+                    if ui
+                        .add_enabled_ui(enabled, |ui| {
+                            icons.pill_svg(
+                                ui,
+                                "Reset effect",
+                                effect_icon!("actions-modes/reset-effect"),
+                                false,
+                                palette,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        let (appearance, size, outline, _, _) =
+                            effect_fields_mut(profile, profile.style);
+                        *appearance = Default::default();
+                        *size = 1.0;
+                        *outline = 1.0;
+                        trigger_preview = true;
+                    }
+                    let can_apply =
+                        service_ready && !self.saving && self.applied != Some(self.settings());
+                    let apply = ui
+                        .add_enabled_ui(can_apply, |ui| {
+                            icons.pill_svg(
+                                ui,
+                                if self.saving { "Applying…" } else { "Apply" },
+                                effect_icon!("actions-modes/apply"),
+                                true,
+                                palette,
+                            )
+                        })
+                        .inner;
+                    if !service_ready {
+                        apply
+                            .on_disabled_hover_text("A compatible Hopscot service is required.")
+                            .clicked()
+                    } else {
+                        apply.clicked()
+                    }
+                })
+                .inner;
+            if apply {
+                self.saving = true;
+            }
+            (apply, trigger_preview)
+        })
     }
 
-    fn preview_canvas(&mut self, ui: &mut Ui, palette: Palette, trigger_preview: bool) {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new("On-demand preview (hover or click seam)")
-                    .font(theme::regular(11.5))
-                    .color(palette.text_faint()),
-            );
-            if ui.checkbox(&mut self.horizontal, "Horizontal seam").changed() {
-                self.previous_side = None;
-                self.near_seam = false;
-            }
-        });
+    fn preview_canvas(
+        &mut self,
+        ui: &mut Ui,
+        palette: Palette,
+        icons: &mut IconCache,
+        height: f32,
+        mut trigger_preview: bool,
+    ) {
+        let enabled = self.profiles[usize::from(self.individual)].style != CrossingStyle::Off;
+        ui.allocate_ui_with_layout(
+            vec2(ui.available_width(), HEADER_HEIGHT),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new("Preview")
+                        .font(theme::bold(17.0))
+                        .color(palette.text()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_enabled_ui(enabled, |ui| {
+                        let (orientation, icon) = if self.horizontal {
+                            (
+                                "Horizontal seam. Switch to vertical",
+                                effect_icon!("actions-modes/horizontal-seam"),
+                            )
+                        } else {
+                            (
+                                "Vertical seam. Switch to horizontal",
+                                effect_icon!("actions-modes/vertical-seam"),
+                            )
+                        };
+                        if icons
+                            .icon_button(ui, orientation, icon, HEADER_HEIGHT, palette)
+                            .clicked()
+                        {
+                            self.horizontal = !self.horizontal;
+                            self.previous_side = None;
+                            self.near_seam = false;
+                            trigger_preview = true;
+                        }
+                        trigger_preview |= icons
+                            .icon_button(
+                                ui,
+                                "Play preview",
+                                effect_icon!("actions-modes/preview"),
+                                HEADER_HEIGHT,
+                                palette,
+                            )
+                            .clicked();
+                    });
+                });
+            },
+        );
         ui.add_space(6.0);
-
         let width = ui.available_width();
-        let (canvas, response) =
-            ui.allocate_exact_size(vec2(width, 200.0), egui::Sense::click());
+        let sense = if enabled {
+            egui::Sense::click()
+        } else {
+            egui::Sense::hover()
+        };
+        let (canvas, response) = ui.allocate_exact_size(
+            vec2(width, (height - HEADER_HEIGHT - 10.0).max(180.0)),
+            sense,
+        );
+        let response = if enabled {
+            widgets::named(response, "Play crossing preview")
+        } else {
+            response
+        };
         let left_bg = palette.inset();
         let right_bg = palette.bg();
         let midpoint = canvas.center();
@@ -284,6 +558,13 @@ impl Design {
                 .vline(midpoint.x, canvas.y_range(), seam_stroke);
         }
 
+        if !enabled {
+            self.play = None;
+            self.near_seam = false;
+            self.previous_side = None;
+            return;
+        }
+
         if let Some(pointer) = response.hover_pos() {
             let (across, along) = if self.horizontal {
                 (
@@ -312,6 +593,7 @@ impl Design {
         } else {
             self.near_seam = false;
             self.previous_side = None;
+            trigger_preview |= response.clicked();
         }
 
         if trigger_preview {
@@ -353,48 +635,90 @@ impl Design {
             }
         }
     }
+}
 
-    pub(crate) fn toml(&self) -> String {
-        use std::fmt::Write as _;
-        let mode = if self.individual {
-            "individual"
-        } else {
-            "shared"
-        };
-        let mut text = format!("[crossing_effects]\nmode = \"{mode}\"\n");
-        for (name, profile) in ["shared", "individual"].into_iter().zip(&self.profiles) {
-            let style_id = EFFECTS
-                .iter()
-                .find(|(style, _, _)| *style == profile.style)
-                .map_or("off", |(_, _, id)| *id);
-            let mut key = format!("crossing_effects.{name}");
-            writeln!(text, "\n[{key}]\nstyle = \"{style_id}\"").unwrap();
-            for &(style, _, id) in &EFFECTS {
-                if style == CrossingStyle::Off {
-                    continue;
+fn field_label(
+    ui: &mut Ui,
+    label: &str,
+    icon: IconKind,
+    icons: &mut IconCache,
+    palette: Palette,
+) -> egui::Response {
+    ui.allocate_ui_with_layout(
+        vec2(FIELD_LABEL_WIDTH, 30.0),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            ui.set_min_width(FIELD_LABEL_WIDTH);
+            icons.draw(ui, icon, EFFECT_ICON_SIZE, palette.text_dim());
+            ui.label(
+                RichText::new(label)
+                    .font(theme::semibold(13.0))
+                    .color(palette.text()),
+            )
+        },
+    )
+    .inner
+}
+
+fn effect_slider(
+    ui: &mut Ui,
+    label: &str,
+    icon: IconKind,
+    icons: &mut IconCache,
+    value: &mut f32,
+    range: RangeInclusive<f32>,
+    palette: Palette,
+) -> bool {
+    let rail_width = (ui.available_width()
+        - FIELD_LABEL_WIDTH
+        - FIELD_VALUE_WIDTH
+        - ui.spacing().item_spacing.x * 2.0)
+        .clamp(60.0, 380.0);
+    ui.horizontal(|ui| {
+        let label = field_label(ui, label, icon, icons, palette);
+        let slider_changed = ui
+            .scope(|ui| {
+                ui.spacing_mut().slider_width = rail_width;
+                ui.spacing_mut().slider_rail_height = 5.0;
+                ui.spacing_mut().interact_size = vec2(48.0, 24.0);
+                let visuals = ui.visuals_mut();
+                visuals.selection.bg_fill = palette.accent;
+                visuals.widgets.inactive.bg_fill = palette.glass(0.13);
+                visuals.widgets.inactive.fg_stroke = Stroke::new(2.0, palette.text());
+                visuals.widgets.inactive.corner_radius = 4.into();
+                visuals.widgets.hovered.bg_fill = palette.accent;
+                visuals.widgets.active.bg_fill = palette.accent;
+                visuals.widgets.hovered.fg_stroke =
+                    Stroke::new(1.0, widgets::on_fill(palette.accent));
+                visuals.widgets.active.fg_stroke = visuals.widgets.hovered.fg_stroke;
+                let slider = ui
+                    .add(
+                        egui::Slider::new(value, range.clone())
+                            .fixed_decimals(2)
+                            .show_value(false)
+                            .trailing_fill(true)
+                            .handle_shape(egui::style::HandleShape::Circle),
+                    )
+                    .labelled_by(label.id);
+                if slider.drag_started() {
+                    slider.request_focus();
                 }
-                let mut copy = *profile;
-                let (appearance, size, outline, size_key, outline_key) =
-                    effect_fields_mut(&mut copy, style);
-                let length = key.len();
-                write!(key, ".{id}").unwrap();
-                writeln!(
-                    text,
-                    "\n[{key}]\n{} = {:.3}\n{} = {:.3}\n\n[{key}.appearance]\ncolor = {:?}\nbrightness = {:.3}\nduration = {:.3}",
-                    size_key.to_ascii_lowercase(),
-                    *size,
-                    outline_key.to_ascii_lowercase(),
-                    *outline,
-                    appearance.color,
-                    appearance.brightness,
-                    appearance.duration,
-                )
-                .unwrap();
-                key.truncate(length);
-            }
-        }
-        text
-    }
+                widgets::focus_ring(ui, &slider, slider.rect, 6.0, palette);
+                slider.changed()
+            })
+            .inner;
+        let number = ui
+            .add_sized(
+                vec2(FIELD_VALUE_WIDTH, 32.0),
+                egui::DragValue::new(value)
+                    .range(range)
+                    .speed(0.01)
+                    .fixed_decimals(2),
+            )
+            .labelled_by(label.id);
+        slider_changed || number.changed()
+    })
+    .inner
 }
 
 fn effect_fields_mut(
@@ -500,7 +824,7 @@ fn draw_preview_pane(
         texture
     } else {
         textures[index].insert(ui.ctx().load_texture(
-            format!("settings-crossing-{index}"),
+            format!("crossing-preview-{index}"),
             image,
             egui::TextureOptions::NEAREST,
         ))
@@ -520,16 +844,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn toml_exports_all_eighteen_effects_with_distinct_edge_light_keys() {
-        let mut design = Design::default();
-        design.individual = true;
-        design.profiles[1].style = CrossingStyle::Jacquard;
-        let toml = design.toml();
-        assert!(toml.contains("mode = \"individual\""));
-        assert!(toml.contains("style = \"jacquard\""));
-        assert!(toml.contains("[crossing_effects.shared.glow]\nwidth = "));
-        assert!(toml.contains("[crossing_effects.shared.beam]\nwidth = "));
-        assert!(toml.contains("[crossing_effects.shared.jacquard]\nsize = "));
-        assert!(toml.contains("[crossing_effects.individual.filings]\nsize = "));
+    fn effect_picker_icons_are_unique_and_renderable() {
+        let mut paths = std::collections::HashSet::new();
+        for (_, _, icon) in EFFECTS {
+            let IconKind::Bundled(path, svg) = icon else {
+                panic!("preset needs a bundled SVG");
+            };
+            assert!(paths.insert(path));
+            egui_extras::image::load_svg_bytes(
+                svg.replace("currentColor", "#ffffff").as_bytes(),
+                &Default::default(),
+            )
+            .unwrap();
+        }
     }
 }

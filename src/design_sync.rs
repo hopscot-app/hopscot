@@ -58,6 +58,16 @@ struct Design {
 
 static DESIGN: RwLock<Option<Design>> = RwLock::new(None);
 
+pub(crate) fn local_settings() -> CrossingSettings {
+    DESIGN
+        .read()
+        .expect("design sync lock")
+        .as_ref()
+        .and_then(|design| design.settings)
+        .unwrap_or_else(CrossingSettings::from_environment)
+        .bounded()
+}
+
 pub(crate) fn configure(
     settings: Option<CrossingSettings>,
     policy: Policy,

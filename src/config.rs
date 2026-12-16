@@ -72,6 +72,8 @@ struct ConfigToml {
     crossing_effects: Option<input_emulation::CrossingSettings>,
     crossing_effect_sync: Option<crate::design_sync::Policy>,
     clipboard_peer: Option<crate::clipboard::Peer>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    clipboard_pairings: HashMap<String, String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
@@ -93,6 +95,7 @@ impl ConfigToml {
         self.crossing_effects = None;
         self.crossing_effect_sync = None;
         self.clipboard_peer = None;
+        self.clipboard_pairings.clear();
         self
     }
 
@@ -476,6 +479,21 @@ impl Config {
             .and_then(|config| config.crossing_effects)
     }
 
+    pub(crate) fn save_crossing_settings(
+        &mut self,
+        settings: input_emulation::CrossingSettings,
+    ) -> Result<(), io::Error> {
+        let previous = self.config_toml.clone();
+        self.config_toml
+            .get_or_insert_with(Default::default)
+            .crossing_effects = Some(settings);
+        if let Err(error) = self.write_back() {
+            self.config_toml = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn crossing_sync(&self) -> crate::design_sync::Policy {
         self.config_toml
             .as_ref()
@@ -516,6 +534,16 @@ impl Config {
             .port
             .or(self.config_toml.as_ref().and_then(|c| c.port))
             .unwrap_or(DEFAULT_PORT)
+    }
+
+    pub(crate) fn save_input_port(&mut self, port: u16) -> io::Result<()> {
+        let previous = self.config_toml.clone();
+        self.config_toml.get_or_insert_with(Default::default).port = Some(port);
+        if let Err(error) = self.write_back() {
+            self.config_toml = previous;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// list of configured clients
@@ -591,6 +619,12 @@ impl Config {
         Ok(changed)
     }
 
+    pub(crate) fn clipboard_pairings(&self) -> Option<&HashMap<String, String>> {
+        self.config_toml
+            .as_ref()
+            .map(|config| &config.clipboard_pairings)
+    }
+
     pub(crate) fn clipboard_peer(&self) -> Option<crate::clipboard::Peer> {
         self.config_toml.as_ref()?.clipboard_peer.clone()
     }
@@ -619,7 +653,7 @@ impl Config {
         clients: Vec<ConfigClient>,
         fingerprints: HashMap<String, String>,
         crossing_sync: crate::design_sync::Policy,
-        repairing: Option<&str>,
+        repairing: Option<(&str, std::net::SocketAddr)>,
     ) -> Result<(), io::Error> {
         let old = self.config_toml.clone();
         self.set_clients(clients);
@@ -628,11 +662,21 @@ impl Config {
             .as_mut()
             .expect("config")
             .crossing_effect_sync = Some(crossing_sync);
-        if self
-            .clipboard_peer()
-            .is_some_and(|peer| Some(peer.fingerprint.as_str()) == repairing)
-        {
-            self.config_toml.as_mut().expect("config").clipboard_peer = None;
+        if let Some((fingerprint, address)) = repairing {
+            let config = self.config_toml.as_mut().expect("config");
+            config
+                .clipboard_pairings
+                .retain(|_, key| key != fingerprint);
+            config
+                .clipboard_pairings
+                .insert(address.to_string(), fingerprint.to_owned());
+            if config
+                .clipboard_peer
+                .as_ref()
+                .is_some_and(|peer| peer.fingerprint == fingerprint || peer.address == address)
+            {
+                config.clipboard_peer = None;
+            }
         }
         if let Err(error) = self.write_back() {
             self.config_toml = old;

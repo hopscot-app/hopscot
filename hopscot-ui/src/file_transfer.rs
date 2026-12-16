@@ -7,8 +7,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use egui::{Align, Layout, Margin, RichText, Stroke, Vec2};
-use hopscot_ui::{theme, widgets};
+mod view;
+pub(crate) use view::SHARE_ICON;
+
 use lan_mouse_ipc::{
     ClientHandle, TransferCommand, TransferReceiverState, TransferState, TransferStatus,
 };
@@ -16,6 +17,8 @@ use lan_mouse_ipc::{
 pub struct FileTransferTarget<'a> {
     pub handle: ClientHandle,
     pub peer_addr: Option<SocketAddr>,
+    pub reachable: bool,
+    pub verified: Option<&'a str>,
     pub authorized: &'a [(String, String)],
     pub listen_port: u16,
     pub connected: bool,
@@ -26,9 +29,16 @@ pub struct FileTransferUi {
     receiver: TransferReceiverState,
     transfers: Vec<TransferStatus>,
     receive_dir_input: String,
-    send_path_input: String,
     staged_paths: Vec<PathBuf>,
-    selected_fingerprint: BTreeMap<ClientHandle, usize>,
+    selected_fingerprint: BTreeMap<ClientHandle, String>,
+    receiving_tab: bool,
+    filter: view::Filter,
+    pending: Option<TransferCommand>,
+    picker: Option<std::sync::mpsc::Receiver<(view::Picker, Result<Vec<PathBuf>, String>)>>,
+    staged_details: BTreeMap<PathBuf, (bool, u64)>,
+    folder_sizes: BTreeMap<PathBuf, Option<(u64, usize)>>,
+    folder_scan: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<(u64, usize)>)>>>,
+    dropped_scan: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Result<(bool, u64), String>)>>>,
     error: Option<String>,
 }
 
@@ -38,9 +48,16 @@ impl Default for FileTransferUi {
             receiver: TransferReceiverState::default(),
             transfers: Vec::new(),
             receive_dir_input: default_downloads_dir(),
-            send_path_input: String::new(),
             staged_paths: Vec::new(),
             selected_fingerprint: BTreeMap::new(),
+            receiving_tab: false,
+            filter: view::Filter::All,
+            pending: None,
+            picker: None,
+            staged_details: BTreeMap::new(),
+            folder_sizes: BTreeMap::new(),
+            folder_scan: None,
+            dropped_scan: None,
             error: None,
         }
     }
@@ -50,6 +67,7 @@ impl FileTransferUi {
     pub fn reset_live_state(&mut self) {
         self.receiver = TransferReceiverState::default();
         self.transfers.clear();
+        self.pending = None;
         self.error = None;
     }
 
@@ -92,8 +110,16 @@ impl FileTransferUi {
     }
 
     pub fn handle_command_result(&mut self, result: Result<Vec<TransferStatus>, String>) {
+        let pending = self.pending.take();
         match result {
             Ok(transfers) => {
+                if let Some(TransferCommand::Send { paths, .. }) = pending {
+                    self.staged_paths.retain(|path| !paths.contains(path));
+                    for path in paths {
+                        self.staged_details.remove(&path);
+                        self.folder_sizes.remove(&path);
+                    }
+                }
                 self.transfers = transfers;
                 self.error = None;
             }
@@ -101,6 +127,27 @@ impl FileTransferUi {
                 self.error = Some(err);
             }
         }
+    }
+
+    pub fn begin_command(&mut self, command: &TransferCommand) -> bool {
+        if self.pending.is_some() {
+            return false;
+        }
+        self.error = None;
+        self.pending = Some(command.clone());
+        true
+    }
+
+    pub fn open_receive(&mut self) {
+        self.receiving_tab = true;
+    }
+
+    pub fn open_send(&mut self) {
+        self.receiving_tab = false;
+    }
+
+    pub fn is_receiving_tab(&self) -> bool {
+        self.receiving_tab
     }
 
     pub fn incoming_offers(&self) -> Vec<&TransferStatus> {
@@ -113,49 +160,80 @@ impl FileTransferUi {
         offers
     }
 
+    #[cfg(test)]
     pub fn add_staged_path_str(&mut self, raw: &str) -> Result<(), String> {
-        match expand_and_validate_path(raw) {
-            Ok(path) => {
-                if !self.staged_paths.contains(&path) {
-                    self.staged_paths.push(path);
-                }
-                self.error = None;
-                Ok(())
-            }
-            Err(err) => {
-                self.error = Some(err.clone());
-                Err(err)
-            }
-        }
+        let result = expand_and_validate_path(raw).and_then(|path| self.stage_path(path));
+        self.error = result.as_ref().err().cloned();
+        result
     }
 
+    fn stage_path(&mut self, path: PathBuf) -> Result<(), String> {
+        let details = inspect_dropped_path(&path)?;
+        if !self.staged_paths.contains(&path) {
+            self.staged_details.insert(path.clone(), details);
+            self.staged_paths.push(path);
+        }
+        Ok(())
+    }
+
+    pub fn begin_dropped_files(&mut self, dropped: &[egui::DroppedFileHandle], ctx: &egui::Context) {
+        let paths: Vec<_> = dropped.iter().map(|file| file.path().to_path_buf()).collect();
+        if paths.is_empty() { return; }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.dropped_scan = Some(rx);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let results = paths.into_iter().map(|path| {
+                let result = inspect_dropped_path(&path);
+                (path, result)
+            }).collect();
+            let _ = tx.send(results);
+            ctx.request_repaint();
+        });
+    }
+
+    #[cfg(test)]
     pub fn add_dropped_files(&mut self, dropped: &[egui::DroppedFileHandle]) -> usize {
         self.add_dropped_paths(dropped.iter().map(|file| file.path().to_path_buf()))
     }
 
-    pub fn add_dropped_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> usize {
-        let mut added = 0;
-        let mut saw_invalid = false;
-        for path in paths {
-            if !path.as_os_str().is_empty() && path.is_absolute() {
-                if !self.staged_paths.contains(&path) {
+    pub fn finish_dropped_files(&mut self) {
+        let Some(scan) = &self.dropped_scan else { return; };
+        let Ok(results) = scan.try_recv() else { return; };
+        self.dropped_scan = None;
+        for (path, result) in results {
+            match result {
+                Ok(details) if !self.staged_paths.contains(&path) => {
+                    self.staged_details.insert(path.clone(), details);
                     self.staged_paths.push(path);
+                    self.error = None;
                 }
-                added += 1;
-            } else {
-                saw_invalid = true;
+                Ok(_) => {}
+                Err(error) => self.error = Some(error),
             }
         }
-        if added > 0 {
-            self.error = None;
-        } else if saw_invalid {
-            self.error = Some("Dropped item does not have an absolute local file path.".into());
+    }
+
+    pub fn add_dropped_paths(&mut self, paths: impl IntoIterator<Item = PathBuf>) -> usize {
+        let starting_count = self.staged_paths.len();
+        let mut error = None;
+        for path in paths {
+            if let Err(failure) = self.stage_path(path) {
+                error = Some(failure);
+            }
         }
-        added
+        self.error = error;
+        self.staged_paths.len() - starting_count
     }
 
     pub fn validate_receive_dir(&mut self) -> Result<PathBuf, String> {
-        match expand_and_validate_path(&self.receive_dir_input) {
+        match expand_and_validate_path(&self.receive_dir_input).and_then(|path| {
+            if path.is_dir() {
+                Ok(path)
+            } else {
+                Err("Choose an existing destination folder.".into())
+            }
+        }) {
             Ok(path) => {
                 self.error = None;
                 Ok(path)
@@ -166,508 +244,15 @@ impl FileTransferUi {
             }
         }
     }
-
-    pub fn show(
-        &mut self,
-        ui: &mut egui::Ui,
-        target: FileTransferTarget<'_>,
-        palette: theme::Palette,
-    ) -> Option<TransferCommand> {
-        let mut command = None;
-
-        egui::Frame::new()
-            .fill(palette.inset())
-            .corner_radius(theme::SURFACE_RADIUS)
-            .stroke(Stroke::new(1.0, palette.glass(0.08)))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("FILE TRANSFER")
-                            .font(theme::semibold(10.5))
-                            .color(palette.text_faint()),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let (status_text, status_color) = if !target.capable {
-                            ("Unavailable".to_owned(), palette.text_dim())
-                        } else if self.receiver.enabled {
-                            (
-                                format!("Listening on TCP {}", target.listen_port),
-                                palette.accent,
-                            )
-                        } else {
-                            ("Receiving off".to_owned(), palette.text_dim())
-                        };
-                        ui.label(
-                            RichText::new(status_text)
-                                .font(theme::semibold(12.0))
-                                .color(status_color),
-                        );
-                    });
-                });
-                ui.add_space(8.0);
-
-                if !target.capable {
-                    ui.label(
-                        RichText::new("File transfer requires the matching Hopscot service.")
-                            .font(theme::regular(12.0))
-                            .color(palette.text_dim()),
-                    );
-                    return;
-                }
-
-                if let Some(err) = self.error.clone() {
-                    let mut dismiss = false;
-                    egui::Frame::new()
-                        .fill(palette.surface())
-                        .corner_radius(theme::SURFACE_RADIUS)
-                        .stroke(Stroke::new(1.0, palette.accent.gamma_multiply(0.35)))
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&err)
-                                            .font(theme::regular(12.0))
-                                            .color(palette.accent),
-                                    )
-                                    .wrap(),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if widgets::icon_button(
-                                        ui,
-                                        theme::glyph::X,
-                                        12.0,
-                                        "Dismiss error",
-                                        false,
-                                        palette,
-                                    )
-                                    .clicked()
-                                    {
-                                        dismiss = true;
-                                    }
-                                });
-                            });
-                        });
-                    if dismiss {
-                        self.error = None;
-                    }
-                    ui.add_space(8.0);
-                }
-
-                ui.label(
-                    RichText::new("RECEIVE FILES")
-                        .font(theme::semibold(10.0))
-                        .color(palette.text_faint()),
-                );
-                ui.add_space(4.0);
-                if self.receiver.enabled {
-                    let mut active_dir = self
-                        .receiver
-                        .directory
-                        .as_ref()
-                        .map(|d| d.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| self.receive_dir_input.clone());
-                    ui.add_enabled_ui(false, |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut active_dir)
-                                .desired_width(f32::INFINITY),
-                        );
-                    });
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled_ui(target.connected, |ui| {
-                                widgets::pill(ui, "Disable receiving", None, false, palette)
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            self.error = None;
-                            command = Some(TransferCommand::Disable);
-                        }
-                        ui.label(
-                            RichText::new(format!(
-                                "Listening on TCP {} · disable to change destination",
-                                target.listen_port
-                            ))
-                            .font(theme::regular(11.5))
-                            .color(palette.text_dim()),
-                        );
-                    });
-                } else {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.receive_dir_input)
-                            .hint_text("~/Downloads")
-                            .desired_width(f32::INFINITY),
-                    );
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled_ui(target.connected, |ui| {
-                                widgets::pill(ui, "Enable receiving", None, true, palette)
-                            })
-                            .inner
-                            .clicked()
-                            && let Ok(directory) = self.validate_receive_dir()
-                        {
-                            command = Some(TransferCommand::Enable { directory });
-                        }
-                        ui.label(
-                            RichText::new("Choose an existing destination directory before accepting incoming offers.")
-                                .font(theme::regular(11.5))
-                                .color(palette.text_dim()),
-                        );
-                    });
-                }
-
-                widgets::separator(ui, palette);
-
-                ui.label(
-                    RichText::new("SEND FILES")
-                        .font(theme::semibold(10.0))
-                        .color(palette.text_faint()),
-                );
-                ui.add_space(6.0);
-
-                let fp_idx = self
-                    .selected_fingerprint
-                    .get(&target.handle)
-                    .copied()
-                    .unwrap_or(0)
-                    .min(target.authorized.len().saturating_sub(1));
-
-                if target.authorized.is_empty() {
-                    ui.label(
-                        RichText::new("No paired fingerprints available. Pair a computer first.")
-                            .font(theme::regular(12.0))
-                            .color(palette.text_dim()),
-                    );
-                } else {
-                    let current = &target.authorized[fp_idx];
-                    egui::ComboBox::from_id_salt(("file-transfer-fp", target.handle))
-                        .selected_text(format!(
-                            "{} ({}…)",
-                            current.1,
-                            short_fp(&current.0)
-                        ))
-                        .show_ui(ui, |ui| {
-                            for (idx, (fp, name)) in target.authorized.iter().enumerate() {
-                                let label = format!("{name} ({}…)", short_fp(fp));
-                                if ui.selectable_label(idx == fp_idx, label).clicked() {
-                                    self.selected_fingerprint.insert(target.handle, idx);
-                                }
-                            }
-                        });
-                }
-
-                ui.add_space(4.0);
-                let valid_ipv4_addr = target.peer_addr.filter(|a| a.is_ipv4() && a.port() != 0);
-                match (target.peer_addr, valid_ipv4_addr) {
-                    (_, Some(addr)) => {
-                        ui.label(
-                            RichText::new(format!("Target address: {addr}"))
-                                .font(theme::regular(11.5))
-                                .color(palette.text_faint()),
-                        );
-                    }
-                    (Some(addr), None) => {
-                        ui.label(
-                            RichText::new(format!(
-                                "Target {addr} is not a reachable IPv4 address:port."
-                            ))
-                            .font(theme::regular(11.5))
-                            .color(palette.accent),
-                        );
-                    }
-                    (None, None) => {
-                        ui.label(
-                            RichText::new("No reachable peer address yet (waiting for peer IP).")
-                                .font(theme::regular(11.5))
-                                .color(palette.text_dim()),
-                        );
-                    }
-                }
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(
-                        "Add an absolute path (or ~/...) or drag & drop files or folders onto the window.",
-                    )
-                    .font(theme::regular(11.5))
-                    .color(palette.text_dim()),
-                );
-                ui.add_space(4.0);
-
-                let mut trigger_add = false;
-                ui.horizontal(|ui| {
-                    let field_w = (ui.available_width() - 96.0).max(120.0);
-                    let resp = ui.add(
-                        egui::TextEdit::singleline(&mut self.send_path_input)
-                            .hint_text("/path/to/file or ~/folder")
-                            .desired_width(field_w),
-                    );
-                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        trigger_add = true;
-                    }
-                    if ui.button("Add path").clicked() {
-                        trigger_add = true;
-                    }
-                });
-                if trigger_add {
-                    let raw = self.send_path_input.clone();
-                    if self.add_staged_path_str(&raw).is_ok() {
-                        self.send_path_input.clear();
-                    }
-                }
-
-                if !self.staged_paths.is_empty() {
-                    ui.add_space(6.0);
-                    let mut remove_idx = None;
-                    for (idx, path) in self.staged_paths.iter().enumerate() {
-                        let text = path.to_string_lossy();
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(text.as_ref())
-                                        .font(theme::regular(12.0))
-                                        .color(palette.text()),
-                                )
-                                .truncate(),
-                            )
-                            .on_hover_text(text.as_ref());
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::icon_button(
-                                    ui,
-                                    theme::glyph::X,
-                                    11.0,
-                                    "Remove staged path",
-                                    false,
-                                    palette,
-                                )
-                                .clicked()
-                                {
-                                    remove_idx = Some(idx);
-                                }
-                            });
-                        });
-                    }
-                    if let Some(idx) = remove_idx {
-                        self.staged_paths.remove(idx);
-                    }
-                }
-
-                ui.add_space(8.0);
-                let can_send = target.connected
-                    && !self.staged_paths.is_empty()
-                    && valid_ipv4_addr.is_some()
-                    && !target.authorized.is_empty();
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .add_enabled_ui(can_send, |ui| {
-                            widgets::pill(ui, "Send files", Some(theme::glyph::CHEVRON_RIGHT), true, palette)
-                        })
-                        .inner
-                        .clicked()
-                        && let (Some(address), Some((fingerprint, _))) =
-                            (valid_ipv4_addr, target.authorized.get(fp_idx))
-                    {
-                        self.error = None;
-                        command = Some(TransferCommand::Send {
-                            fingerprint: fingerprint.clone(),
-                            address,
-                            paths: self.staged_paths.clone(),
-                        });
-                    }
-                    if !self.staged_paths.is_empty() && ui.button("Clear").clicked() {
-                        self.staged_paths.clear();
-                        self.error = None;
-                    }
-                });
-
-                widgets::separator(ui, palette);
-
-                ui.label(
-                    RichText::new("TRANSFERS")
-                        .font(theme::semibold(10.0))
-                        .color(palette.text_faint()),
-                );
-                ui.add_space(6.0);
-
-                if self.transfers.is_empty() {
-                    ui.label(
-                        RichText::new("No active or recent transfers.")
-                            .font(theme::regular(12.0))
-                            .color(palette.text_faint()),
-                    );
-                } else {
-                    let mut ordered: Vec<&TransferStatus> = self.transfers.iter().collect();
-                    ordered.sort_by(|a, b| {
-                        is_terminal(a.state)
-                            .cmp(&is_terminal(b.state))
-                            .then_with(|| a.id.cmp(&b.id))
-                    });
-                    for transfer in ordered {
-                        if let Some(cmd) =
-                            render_transfer_row(ui, transfer, target.authorized, target.connected, palette)
-                        {
-                            self.error = None;
-                            command = Some(cmd);
-                        }
-                        ui.add_space(6.0);
-                    }
-                }
-            });
-
-        command
-    }
 }
 
-pub(crate) fn render_transfer_row(
-    ui: &mut egui::Ui,
-    transfer: &TransferStatus,
-    authorized: &[(String, String)],
-    connected: bool,
-    palette: theme::Palette,
-) -> Option<TransferCommand> {
-    let mut command = None;
-
-    egui::Frame::new()
-        .fill(palette.surface())
-        .corner_radius(theme::SURFACE_RADIUS)
-        .stroke(Stroke::new(1.0, palette.glass(0.06)))
-        .inner_margin(Margin::same(10))
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal_wrapped(|ui| {
-                let state_color = match transfer.state {
-                    TransferState::Incoming
-                    | TransferState::Transferring
-                    | TransferState::Failed => palette.accent,
-                    _ => palette.text_dim(),
-                };
-                ui.label(
-                    RichText::new(state_label(transfer.state))
-                        .font(theme::semibold(12.0))
-                        .color(state_color),
-                );
-                ui.label(
-                    RichText::new(format!("· #{}", short_id(&transfer.id)))
-                        .font(theme::regular(11.5))
-                        .color(palette.text_faint()),
-                )
-                .on_hover_text(&transfer.id);
-                ui.label(
-                    RichText::new(format!("· {}", peer_label(&transfer.peer, authorized)))
-                        .font(theme::regular(11.5))
-                        .color(palette.text_dim()),
-                )
-                .on_hover_text(&transfer.peer);
-            });
-
-            ui.add_space(2.0);
-            ui.label(
-                RichText::new(transfer_summary(transfer))
-                    .font(theme::regular(12.0))
-                    .color(palette.text()),
-            );
-
-            if matches!(
-                transfer.state,
-                TransferState::Accepted | TransferState::Transferring | TransferState::Completed
-            ) || transfer.received > 0
-            {
-                ui.add_space(4.0);
-                let fraction = if transfer.total > 0 {
-                    (transfer.received as f32 / transfer.total as f32).clamp(0.0, 1.0)
-                } else if transfer.state == TransferState::Completed {
-                    1.0
-                } else {
-                    0.0
-                };
-                let (bar_rect, _) = ui.allocate_exact_size(
-                    Vec2::new(ui.available_width(), 6.0),
-                    egui::Sense::hover(),
-                );
-                ui.painter().rect_filled(bar_rect, 3.0, palette.glass(0.10));
-                if fraction > 0.0 {
-                    let fill_rect = egui::Rect::from_min_size(
-                        bar_rect.min,
-                        Vec2::new(bar_rect.width() * fraction, bar_rect.height()),
-                    );
-                    ui.painter().rect_filled(fill_rect, 3.0, palette.accent);
-                }
-            }
-
-            if let Some(detail) = &transfer.detail {
-                ui.add_space(4.0);
-                ui.label(RichText::new(detail).font(theme::regular(11.5)).color(
-                    if transfer.state == TransferState::Failed {
-                        palette.accent
-                    } else {
-                        palette.text_dim()
-                    },
-                ));
-            }
-
-            match transfer.state {
-                TransferState::Incoming => {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled_ui(connected, |ui| {
-                                widgets::pill(
-                                    ui,
-                                    "Accept",
-                                    Some(theme::glyph::CHECK),
-                                    true,
-                                    palette,
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            command = Some(TransferCommand::Accept {
-                                id: transfer.id.clone(),
-                            });
-                        }
-                        if ui
-                            .add_enabled_ui(connected, |ui| {
-                                widgets::pill(ui, "Decline", Some(theme::glyph::X), false, palette)
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            command = Some(TransferCommand::Decline {
-                                id: transfer.id.clone(),
-                            });
-                        }
-                    });
-                }
-                TransferState::Waiting | TransferState::Accepted | TransferState::Transferring => {
-                    ui.add_space(6.0);
-                    if ui
-                        .add_enabled_ui(connected, |ui| {
-                            widgets::pill(ui, "Cancel", Some(theme::glyph::X), false, palette)
-                        })
-                        .inner
-                        .clicked()
-                    {
-                        command = Some(TransferCommand::Cancel {
-                            id: transfer.id.clone(),
-                        });
-                    }
-                }
-                TransferState::Completed
-                | TransferState::Declined
-                | TransferState::Cancelled
-                | TransferState::Failed => {}
-            }
-        });
-
-    command
+fn inspect_dropped_path(path: &Path) -> Result<(bool, u64), String> {
+    if !path.is_absolute() { return Err("Choose an absolute local path.".into()); }
+    let metadata = path.symlink_metadata().map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(format!("Choose a regular file or folder: {}", path.display()));
+    }
+    Ok((metadata.is_dir(), if metadata.is_file() { metadata.len() } else { 0 }))
 }
 
 pub fn peer_label(fingerprint: &str, authorized: &[(String, String)]) -> String {
@@ -722,7 +307,7 @@ pub fn format_bytes(bytes: u64) -> String {
 fn state_label(state: TransferState) -> &'static str {
     match state {
         TransferState::Incoming => "Incoming offer",
-        TransferState::Waiting => "Waiting for peer",
+        TransferState::Waiting => "Awaiting acceptance",
         TransferState::Accepted => "Accepted",
         TransferState::Transferring => "Transferring",
         TransferState::Completed => "Completed",
@@ -744,10 +329,6 @@ fn is_terminal(state: TransferState) -> bool {
 
 fn short_fp(fp: &str) -> &str {
     &fp[..fp.len().min(11)]
-}
-
-fn short_id(id: &str) -> &str {
-    &id[..id.len().min(8)]
 }
 
 fn default_downloads_dir() -> String {
@@ -947,9 +528,11 @@ mod tests {
     #[test]
     fn stages_multiple_paths_including_commas_without_splitting() {
         let mut ui = FileTransferUi::default();
-        let root = if cfg!(windows) { r"C:\tmp" } else { "/tmp" };
-        let p1 = Path::new(root).join("report, final.pdf");
-        let p2 = Path::new(root).join("folder, with, commas");
+        let directory = tempfile::tempdir().unwrap();
+        let p1 = directory.path().join("report, final.pdf");
+        let p2 = directory.path().join("folder, with, commas");
+        std::fs::write(&p1, b"test").unwrap();
+        std::fs::create_dir(&p2).unwrap();
         ui.add_staged_path_str(&p1.to_string_lossy()).unwrap();
         ui.add_staged_path_str(&p2.to_string_lossy()).unwrap();
         ui.add_staged_path_str(&p1.to_string_lossy()).unwrap();
@@ -978,6 +561,7 @@ mod tests {
             files: 1,
             names: vec!["archive.zip".into()],
             detail: None,
+            local: None,
         };
         ui.apply_update(receiver.clone(), vec![offer.clone()]);
         assert!(ui.receiver().enabled);
@@ -990,6 +574,30 @@ mod tests {
         assert_eq!(ui.error(), Some("another outgoing transfer is active"));
         ui.handle_command_result(Ok(Vec::new()));
         assert_eq!(ui.error(), None);
+    }
+
+    #[test]
+    fn keeps_queued_paths_until_send_is_acknowledged() {
+        let mut ui = FileTransferUi::default();
+        let dir = tempfile::tempdir().unwrap();
+        let staged = dir.path().join("staged");
+        let added_later = dir.path().join("added-later");
+        std::fs::write(&staged, b"queued").unwrap();
+        std::fs::write(&added_later, b"new").unwrap();
+        ui.stage_path(staged.clone()).unwrap();
+        let send = TransferCommand::Send {
+            fingerprint: "test".into(),
+            address: "127.0.0.1:4242".parse().unwrap(),
+            paths: vec![staged.clone()],
+        };
+        assert!(ui.begin_command(&send));
+        assert!(!ui.begin_command(&send));
+        ui.handle_command_result(Err("busy".into()));
+        assert_eq!(ui.staged_paths(), &[staged]);
+        assert!(ui.begin_command(&send));
+        ui.stage_path(added_later.clone()).unwrap();
+        ui.handle_command_result(Ok(Vec::new()));
+        assert_eq!(ui.staged_paths(), &[added_later]);
     }
 
     #[test]
@@ -1019,8 +627,10 @@ mod tests {
     #[test]
     fn dropped_files_append_absolute_paths_and_reset_clears_live_state() {
         let mut ui = FileTransferUi::default();
-        let root = if cfg!(windows) { r"C:\tmp" } else { "/tmp" };
-        let abs = Path::new(root).join("photo, 1.png");
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let abs = root.join("photo, 1.png");
+        std::fs::write(&abs, b"test").unwrap();
         let rel = PathBuf::from("relative.png");
         let dropped: Vec<egui::DroppedFileHandle> = vec![
             std::sync::Arc::new(TestDroppedFile(abs.clone())),
@@ -1029,7 +639,7 @@ mod tests {
         ];
         assert_eq!(ui.add_dropped_files(&dropped), 1);
         assert_eq!(ui.staged_paths(), std::slice::from_ref(&abs));
-        assert_eq!(ui.error(), None);
+        assert!(ui.error().is_some());
 
         ui.apply_update(
             TransferReceiverState {
@@ -1045,6 +655,7 @@ mod tests {
                 files: 1,
                 names: vec!["a.txt".into()],
                 detail: None,
+                local: None,
             }],
         );
         assert!(ui.receiver().enabled);

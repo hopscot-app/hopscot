@@ -201,12 +201,14 @@ impl SettingsPreview {
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     fixed_label(ui, "Input port", label_w, p);
-                    port_stepper(ui, &mut self.port_draft, p);
-                    ui.add_space(4.0);
+                    let port_input = port_stepper(ui, &mut self.port_draft, p);
+                    let submitted =
+                        port_input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     let dirty = self.port_draft.trim() != self.applied_port.to_string();
                     if icons
                         .pill_svg(ui, "Apply port", settings_icon!("apply"), true, p)
                         .clicked()
+                        || submitted
                     {
                         match self.port_draft.trim().parse::<u16>() {
                             Ok(port) if port > 0 => {
@@ -622,29 +624,30 @@ pub(crate) fn section_heading(
             Layout::centered_and_justified(egui::Direction::LeftToRight),
             draw_icon,
         );
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            ui.label(
-                RichText::new(title)
-                    .font(theme::bold(16.5))
-                    .color(p.text()),
+        let mut heading = egui::text::LayoutJob::default();
+        heading.append(
+            title,
+            0.0,
+            egui::TextFormat::simple(theme::bold(16.5), p.text()),
+        );
+        if let Some(subtitle) = subtitle {
+            heading.append("\n", 0.0, egui::TextFormat::default());
+            heading.append(
+                subtitle,
+                0.0,
+                egui::TextFormat::simple(theme::regular(12.5), p.text_dim()),
             );
-            if let Some(sub) = subtitle {
-                ui.label(
-                    RichText::new(sub)
-                        .font(theme::regular(12.5))
-                        .color(p.text_dim()),
-                );
-            }
-        });
+        }
+        ui.label(heading);
     });
 }
 
 pub(crate) fn fixed_label(ui: &mut Ui, text: &str, width: f32, p: Palette) {
     ui.allocate_ui_with_layout(
-        vec2(width, 24.0),
+        vec2(width, 36.0),
         Layout::left_to_right(Align::Center),
         |ui| {
+            ui.set_min_width(width);
             ui.label(
                 RichText::new(text)
                     .font(theme::regular(13.0))
@@ -737,8 +740,8 @@ pub(crate) fn theme_segmented_pill(
     next
 }
 
-pub(crate) fn port_stepper(ui: &mut Ui, draft: &mut String, p: Palette) {
-    let (rect, _) = ui.allocate_exact_size(vec2(114.0, 36.0), Sense::hover());
+pub(crate) fn port_stepper(ui: &mut Ui, draft: &mut String, p: Palette) -> Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(152.0, 36.0), Sense::hover());
     ui.painter().rect(
         rect,
         9.0,
@@ -748,50 +751,61 @@ pub(crate) fn port_stepper(ui: &mut Ui, draft: &mut String, p: Palette) {
     );
 
     let text_rect = Rect::from_min_max(
-        pos2(rect.left() + 12.0, rect.top() + 2.0),
-        pos2(rect.right() - 30.0, rect.bottom() - 2.0),
+        pos2(rect.left() + 12.0, rect.top()),
+        pos2(rect.right() - 36.0, rect.bottom()),
     );
-    ui.scope(|ui| {
-        ui.put(
-            text_rect,
-            egui::TextEdit::singleline(draft)
-                .frame(Frame::NONE)
-                .clip_text(true)
-                .align(Align2::LEFT_CENTER)
-                .font(egui::FontId::monospace(14.0))
-                .desired_width(text_rect.width()),
-        );
-    });
-    draft.retain(|c| c.is_ascii_digit());
-    if draft.len() > 5 {
-        draft.truncate(5);
-    }
+    let input = ui.place(
+        text_rect,
+        egui::TextEdit::singleline(draft)
+            .frame(Frame::NONE)
+            .clip_text(true)
+            .align(Align2::LEFT_CENTER)
+            .font(theme::semibold(14.0))
+            .text_color(p.text())
+            .desired_width(text_rect.width()),
+    );
+    widgets::focus_ring(ui, &input, rect, 9.0, p);
+    let divider_x = rect.right() - 32.0;
+    ui.painter().vline(
+        divider_x,
+        rect.top() + 6.0..=rect.bottom() - 6.0,
+        Stroke::new(1.0, p.glass(0.12)),
+    );
 
     let cx = rect.right() - 15.0;
     let cy = rect.center().y;
-    for (offset_y, up, delta) in [(-5.5, true, 1i32), (5.5, false, -1i32)] {
-        let hit = Rect::from_center_size(pos2(cx, cy + offset_y), vec2(20.0, 12.0));
-        let resp = ui
-            .interact(hit, egui::Id::unique(("port-step", up)), Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let color = if resp.hovered() { p.text() } else { p.text_dim() };
+    for (offset_y, label, delta) in [(-8.0, "Increase port", 1i32), (8.0, "Decrease port", -1i32)] {
+        let hit = Rect::from_center_size(pos2(cx, cy + offset_y), vec2(28.0, 16.0));
+        let resp = widgets::named(
+            ui.interact(hit, input.id.with(label), Sense::click()),
+            label,
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.hovered() {
+            ui.painter().rect_filled(hit, 4.0, p.glass(0.09));
+        }
+        widgets::focus_ring(ui, &resp, hit, 4.0, p);
         let c = hit.center();
-        let dy = if up { -1.8 } else { 1.8 };
-        let stroke = Stroke::new(1.5, color);
+        let dy = if delta > 0 { -2.0 } else { 2.0 };
+        let stroke = Stroke::new(1.5, p.text_dim());
         ui.painter()
             .line_segment([pos2(c.x - 3.2, c.y - dy), pos2(c.x, c.y + dy)], stroke);
         ui.painter()
             .line_segment([pos2(c.x, c.y + dy), pos2(c.x + 3.2, c.y - dy)], stroke);
         if resp.clicked() {
-            let port = draft.trim().parse::<i32>().unwrap_or(4242);
-            let next = (port + delta).clamp(1, 65535);
+            let port = draft
+                .trim()
+                .parse::<u16>()
+                .unwrap_or(lan_mouse_ipc::DEFAULT_PORT);
+            let next = (i32::from(port) + delta).clamp(1, i32::from(u16::MAX));
             *draft = next.to_string();
         }
     }
+    input
 }
 
 pub(crate) fn fingerprint_well(ui: &mut Ui, fp: &str, width: f32, p: Palette) {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
     ui.painter().rect(
         rect,
         9.0,
