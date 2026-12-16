@@ -481,7 +481,7 @@ impl EmulationTask {
                         }
                     }
                     ProxyRequest::Terminate => break Ok(()),
-                    ProxyRequest::Reenable => continue,
+                    ProxyRequest::Reenable => return Ok(()),
                 },
             }
         }

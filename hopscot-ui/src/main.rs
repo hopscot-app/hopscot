@@ -1897,27 +1897,25 @@ impl HopscotApp {
         use workspace_preview::icons::settings_icon;
 
         let p = self.palette;
-        for (label, enabled, request) in [
+        for (label, request) in [
             (
-                "Retry capture",
-                self.capture_enabled,
+                "Restart capture",
                 FrontendRequest::EnableCapture,
             ),
             (
-                "Retry emulation",
-                self.emulation_enabled,
+                "Restart emulation",
                 FrontendRequest::EnableEmulation,
             ),
         ] {
             let button = ui
-                .add_enabled_ui(self.connected && !enabled, |ui| {
+                .add_enabled_ui(self.connected, |ui| {
                     self.effect_icons
                         .pill_svg(ui, label, settings_icon!("retry"), false, p)
                 })
                 .inner;
             if button
                 .on_disabled_hover_text(
-                    "Available when the local service is connected and this backend is inactive.",
+                    "Restarts this input backend. Active peer input is released first.",
                 )
                 .clicked()
             {

@@ -11,7 +11,7 @@ publish = false
 description = "Hopscot desktop frontend connected to the existing service over IPC"
 
 [dependencies]
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui = "0.37"
 egui_extras = { version = "0.37.0", default-features = false, features = ["svg"] }
 lan-mouse-ipc = { path = "../lan-mouse-ipc" }
