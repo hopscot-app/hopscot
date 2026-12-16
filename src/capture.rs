@@ -410,7 +410,9 @@ impl CaptureTask {
                 },
                 e = self.request_rx.recv() => match e.expect("channel closed") {
                     CaptureRequest::Reenable => {
-                        self.release_capture(capture).await?;
+                        if let Err(e) = self.release_capture(capture).await {
+                            log::warn!("capture release during recovery failed: {e}");
+                        }
                         return Ok(());
                     },
                     CaptureRequest::Release => self.release_capture(capture).await?,
