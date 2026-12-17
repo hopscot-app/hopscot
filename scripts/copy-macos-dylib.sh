@@ -80,9 +80,7 @@ bundle_path=$(dirname "$(dirname "$(dirname "$exec_path")")")
 # Path to the Frameworks directory
 fwks_path="$bundle_path/Contents/Frameworks"
 mkdir -p "$fwks_path"
-# Path to bundled GTK/GSettings data
 resources_path="$bundle_path/Contents/Resources"
-share_path="$resources_path/share"
 # Directory holding the main executable, used to expand @executable_path
 exec_dir="$(cd "$(dirname "$exec_path")" && pwd)"
 # Accumulates references that could not be found on this machine. The loops
@@ -374,34 +372,6 @@ if [ -n "$unresolved" ]; then
   echo "The bundle would fail to launch on a machine without Homebrew." >&2
   exit 1
 fi
-
-copy_runtime_data() {
-  mkdir -p "$share_path"
-
-  if [ -d "$homebrew_path/share/glib-2.0/schemas" ]; then
-    mkdir -p "$share_path/glib-2.0"
-    rm -rf "$share_path/glib-2.0/schemas"
-    cp -RL "$homebrew_path/share/glib-2.0/schemas" "$share_path/glib-2.0/schemas"
-    if command -v glib-compile-schemas >/dev/null 2>&1; then
-      glib-compile-schemas "$share_path/glib-2.0/schemas"
-    elif [ -x "$homebrew_path/bin/glib-compile-schemas" ]; then
-      "$homebrew_path/bin/glib-compile-schemas" "$share_path/glib-2.0/schemas"
-    fi
-  fi
-
-  if [ -d "$homebrew_path/share/gtk-4.0" ]; then
-    rm -rf "$share_path/gtk-4.0"
-    cp -RL "$homebrew_path/share/gtk-4.0" "$share_path/gtk-4.0"
-  fi
-
-  if [ -d "$homebrew_path/share/icons/Adwaita" ]; then
-    mkdir -p "$share_path/icons"
-    rm -rf "$share_path/icons/Adwaita"
-    cp -RL "$homebrew_path/share/icons/Adwaita" "$share_path/icons/Adwaita"
-  fi
-}
-
-copy_runtime_data
 
 # cargo-bundle preserves the source path under Contents/Resources (so
 # `target/menubar-template.png` lands at `Resources/target/...`). Flatten it
