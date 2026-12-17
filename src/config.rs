@@ -79,6 +79,7 @@ struct ConfigToml {
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 struct TomlClient {
     hostname: Option<String>,
+    device_info: Option<lan_mouse_ipc::DeviceInfo>,
     host_name: Option<String>,
     ips: Option<Vec<IpAddr>>,
     port: Option<u16>,
@@ -288,6 +289,7 @@ pub struct Config {
 pub struct ConfigClient {
     pub ips: HashSet<IpAddr>,
     pub hostname: Option<String>,
+    pub device_info: Option<lan_mouse_ipc::DeviceInfo>,
     pub port: u16,
     pub pos: Position,
     pub offset: f32,
@@ -313,6 +315,7 @@ impl From<TomlClient> for ConfigClient {
         Self {
             ips,
             hostname,
+            device_info: toml.device_info,
             port,
             pos,
             offset,
@@ -342,6 +345,7 @@ impl From<ConfigClient> for TomlClient {
         let leave_hook = client.leave_hook;
         Self {
             hostname,
+            device_info: client.device_info,
             host_name,
             ips,
             port,

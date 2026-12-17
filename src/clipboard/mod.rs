@@ -385,6 +385,7 @@ mod tests {
         clients.add_with_config(ConfigClient {
             ips: [address.ip()].into_iter().collect(),
             hostname: None,
+            device_info: None,
             port: address.port(),
             pos: lan_mouse_ipc::Position::Right,
             offset: 0.0,

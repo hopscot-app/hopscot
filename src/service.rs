@@ -574,16 +574,24 @@ impl Service {
         keys.entry(peer.fingerprint.clone())
             .or_insert_with(|| peer.address.ip().to_string());
         let mut clients = self.client_configs();
-        let new_client = (!clients.iter().any(|c| {
-            c.port == peer.address.port()
-                && (c.ips.contains(&peer.address.ip())
-                    || c.hostname
-                        .as_deref()
-                        .and_then(|name| name.parse::<IpAddr>().ok())
-                        == Some(peer.address.ip()))
-        }))
+        let existing = self
+            .client_manager
+            .get_client_states()
+            .into_iter()
+            .find(|(_, config, state)| clipboard_address_matches(config, state, peer.address));
+        if let Some((_, config, _)) = &existing {
+            for client in clients.iter_mut().filter(|client| {
+                client.port == config.port && client.hostname == config.hostname
+                    && client.ips.len() == config.fix_ips.len()
+                    && config.fix_ips.iter().all(|ip| client.ips.contains(ip))
+            }) {
+                client.device_info = peer.device_info.clone();
+            }
+        }
+        let new_client = existing.is_none()
         .then(|| ConfigClient {
             hostname: Some(peer.address.ip().to_string()),
+            device_info: peer.device_info.clone(),
             ips: HashSet::from([peer.address.ip()]),
             port: peer.address.port(),
             pos: Position::Right,
@@ -617,6 +625,11 @@ impl Service {
             if let Some((config, state)) = self.client_manager.get_state(handle) {
                 self.notify_frontend(FrontendEvent::Created(handle, config, state));
             }
+        }
+        if let Some((handle, mut config, _)) = existing {
+            config.device_info = peer.device_info;
+            self.client_manager.set_config(handle, config);
+            self.broadcast_client(handle);
         }
         if first_pairing {
             self.file_transfer.enable_default_receiver(self.port).await;
@@ -656,6 +669,7 @@ impl Service {
         .ok_or("All four screen edges already have a device.")?;
         let client = ConfigClient {
             hostname: Some(ip.map_or_else(|| host.to_owned(), |ip| ip.to_string())),
+            device_info: None,
             ips: ip.into_iter().collect(),
             port,
             pos: edge,
@@ -686,6 +700,7 @@ impl Service {
             .map(|(c, s)| ConfigClient {
                 ips: HashSet::from_iter(c.fix_ips),
                 hostname: c.hostname,
+                device_info: c.device_info,
                 port: c.port,
                 pos: c.pos,
                 offset: c.offset,

@@ -35,6 +35,8 @@ pub(super) struct Device {
     pub handle: Option<lan_mouse_ipc::ClientHandle>,
     pub nickname: String,
     pub hostname: String,
+    pub paired_hostname: String,
+    pub username: String,
     pub ip: String,
     pub ips: Vec<IpAddr>,
     pub port: u16,
@@ -67,6 +69,8 @@ impl Device {
             handle: None,
             nickname: nickname.into(),
             hostname: hostname.into(),
+            paired_hostname: String::new(),
+            username: String::new(),
             ip: ip.into(),
             ips: vec![parsed],
             port: lan_mouse_ipc::DEFAULT_PORT,
@@ -87,6 +91,8 @@ impl Device {
     pub fn name(&self) -> &str {
         if !self.nickname.trim().is_empty() {
             self.nickname.trim()
+        } else if !self.paired_hostname.is_empty() {
+            &self.paired_hostname
         } else if !self.hostname.trim().is_empty() {
             self.hostname.trim()
         } else {
@@ -708,7 +714,11 @@ impl Preview {
             Some(d) => (
                 d.name().to_owned(),
                 d.endpoint(),
-                d.hostname.as_str(),
+                if d.paired_hostname.is_empty() {
+                    d.hostname.as_str()
+                } else {
+                    d.paired_hostname.as_str()
+                },
                 d.display_resolution(),
                 d.os_label.as_str(),
             ),
@@ -723,6 +733,9 @@ impl Preview {
         let os_icon = IconKind::from_os_label(platform);
         let mut hostname = hostname.to_owned();
         let platform = platform.to_owned();
+        let username = peer
+            .filter(|device| !device.username.is_empty())
+            .map(|device| device.username.clone());
 
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -814,6 +827,10 @@ impl Preview {
                 p,
             );
         });
+
+        if let Some(username) = username {
+            detail_cell(ui, "Username", &username, theme::glyph::USER, p);
+        }
 
         inspector_divider(ui, p);
         ui.horizontal(|ui| {

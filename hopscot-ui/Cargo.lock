@@ -1631,11 +1631,13 @@ dependencies = [
  "eframe",
  "egui",
  "egui_extras",
+ "futures",
  "input-emulation",
  "lan-mouse-ipc",
  "raw-window-handle",
  "serde_json",
  "tempfile",
+ "tokio",
  "tray-icon",
  "windows-sys 0.61.2",
 ]

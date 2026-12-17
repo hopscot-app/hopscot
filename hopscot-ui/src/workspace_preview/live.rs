@@ -73,6 +73,16 @@ impl Default for LiveDevices {
     }
 }
 
+fn peer_platform(config: &ClientConfig) -> &str {
+    match config.device_info.as_ref().map(|info| info.os.as_str()) {
+        Some("linux") => "Linux",
+        Some("windows") => "Windows",
+        Some("macos") => "macOS",
+        Some(os) if !os.is_empty() => os,
+        _ => "Unknown",
+    }
+}
+
 fn nickname_key(config: &ClientConfig) -> String {
     let mut ips = config.fix_ips.clone();
     ips.sort_unstable();
@@ -151,12 +161,14 @@ impl HopscotApp {
                     .cloned()
                     .unwrap_or_default(),
                 hostname: device.config.hostname.clone().unwrap_or_default(),
+                paired_hostname: device.config.device_info.as_ref().map_or(String::new(), |info| info.hostname.clone()),
+                username: device.config.device_info.as_ref().map_or(String::new(), |info| info.username.clone()),
                 ip: Self::peer_addr(device)
                     .map(|addr| addr.ip().to_string())
                     .unwrap_or_else(|| device.config.hostname.clone().unwrap_or_default()),
                 ips: device.config.fix_ips.clone(),
                 port: device.config.port,
-                os_label: "Unknown".into(),
+                os_label: peer_platform(&device.config).into(),
                 placement: Self::placement(device),
                 resolution: self
                     .peer_resolutions
@@ -646,7 +658,7 @@ impl HopscotApp {
                 .nicknames
                 .get(&nickname_key(&device.config))
                 .cloned()
-                .or_else(|| device.config.hostname.clone())
+                .or_else(|| crate::tray::device_name(&device.config).map(str::to_owned))
                 .or_else(|| Self::peer_addr(device).map(|address| address.ip().to_string()))
                 .unwrap_or_else(|| "Paired computer".into())
         };
@@ -682,7 +694,9 @@ impl HopscotApp {
                 let trigger = super::picker_row(
                     ui,
                     &current,
-                    Some((icons, super::icons::IconKind::from_os_label(&current))),
+                    device.map(|device| {
+                        (&mut *icons, super::icons::IconKind::from_os_label(peer_platform(&device.config)))
+                    }),
                     false,
                     true,
                     p,
@@ -699,7 +713,7 @@ impl HopscotApp {
                                     .map(|addr| addr.ip().to_string())
                                     .unwrap_or_else(|| "No address".into());
                                 let text = format!("{name} · {address}");
-                                let kind = super::icons::IconKind::from_os_label(&name);
+                                let kind = super::icons::IconKind::from_os_label(peer_platform(&device.config));
                                 if super::picker_row(
                                     ui,
                                     &text,

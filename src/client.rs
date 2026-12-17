@@ -29,6 +29,7 @@ impl ClientManager {
     pub fn add_with_config(&self, config_client: ConfigClient) -> ClientHandle {
         let config = ClientConfig {
             hostname: config_client.hostname,
+            device_info: config_client.device_info,
             fix_ips: config_client.ips.into_iter().collect(),
             port: config_client.port,
             pos: config_client.pos,

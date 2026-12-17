@@ -29,6 +29,8 @@ const HELLO: u8 = 1;
 const REPLY: u8 = 2;
 const CONFIRM: u8 = 3;
 const DONE: u8 = 4;
+const DEVICE_INFO: u8 = 5;
+const DEVICE_INFO_TIMEOUT: Duration = Duration::from_millis(350);
 const CONFIRM_LEN: usize = 64;
 const OFFER_LEN: usize = BIG_Y_BYTES + 2;
 
@@ -58,6 +60,7 @@ pub(crate) enum PairError {
 pub(crate) struct PairedPeer {
     pub fingerprint: String,
     pub address: SocketAddr,
+    pub device_info: Option<lan_mouse_ipc::DeviceInfo>,
 }
 
 #[derive(Clone, Copy)]
@@ -292,7 +295,51 @@ async fn exchange(
     Ok(PairedPeer {
         fingerprint: crate::crypto::generate_fingerprint(remote),
         address: SocketAddr::new(addr.ip(), remote_port.0),
+        device_info: timeout(DEVICE_INFO_TIMEOUT, exchange_device_info(conn, initiator))
+            .await
+            .ok()
+            .flatten(),
     })
+}
+
+// Profiles are optional and exchanged only after the code and certificates are confirmed.
+async fn exchange_device_info(conn: &DTLSConn, initiator: bool) -> Option<lan_mouse_ipc::DeviceInfo> {
+    let local = lan_mouse_ipc::DeviceInfo {
+        os: std::env::consts::OS.to_owned(),
+        hostname: device_label(
+            std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+                .unwrap_or_default(),
+        ),
+        username: device_label(
+            std::env::var("USERNAME")
+                .or_else(|_| std::env::var("USER"))
+                .unwrap_or_default(),
+        ),
+    };
+    let payload = serde_json::to_vec(&local).ok()?;
+    if initiator {
+        send(conn, DEVICE_INFO, &payload).await.ok()?;
+    }
+    let mut frame = [0; 1024];
+    let size = Conn::recv(conn, &mut frame).await.ok()?;
+    if size <= 5 || &frame[..4] != PREFIX || frame[4] != DEVICE_INFO {
+        return None;
+    }
+    let peer: lan_mouse_ipc::DeviceInfo = serde_json::from_slice(&frame[5..size]).ok()?;
+    if !initiator {
+        send(conn, DEVICE_INFO, &payload).await.ok()?;
+    }
+    Some(lan_mouse_ipc::DeviceInfo {
+        os: device_label(peer.os),
+        hostname: device_label(peer.hostname),
+        username: device_label(peer.username),
+    })
+}
+
+fn device_label(value: String) -> String {
+    value.trim().chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
 async fn send(conn: &DTLSConn, kind: u8, body: &[u8]) -> Result<(), PairError> {
@@ -384,6 +431,8 @@ mod tests {
             crate::crypto::certificate_fingerprint(&client)
         );
         assert_eq!((host.address.port(), guest.address.port()), (4242, 4342));
+        assert_eq!(host.device_info.unwrap().os, std::env::consts::OS);
+        assert_eq!(guest.device_info.unwrap().os, std::env::consts::OS);
         println!(
             "Local DTLS + CPace exchange completed in {:?}",
             start.elapsed()

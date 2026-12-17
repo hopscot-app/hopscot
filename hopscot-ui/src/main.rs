@@ -275,6 +275,9 @@ impl HopscotApp {
                 self.clipboard_polled_at = None;
                 self.file_transfer.reset_live_state();
                 self.deferred_file_offers.clear();
+                if let Some(tray) = &mut self.tray {
+                    tray.reset_transfers();
+                }
                 self.paused_outgoing.clear();
                 self.crossing = None;
                 self.device_confirmation = None;
@@ -304,6 +307,9 @@ impl HopscotApp {
                 self.clipboard_polled_at = None;
                 self.file_transfer.reset_live_state();
                 self.deferred_file_offers.clear();
+                if let Some(tray) = &mut self.tray {
+                    tray.reset_transfers();
+                }
                 self.paused_outgoing.clear();
                 self.crossing = None;
                 self.device_confirmation = None;
@@ -336,6 +342,12 @@ impl HopscotApp {
                         &offer.id == id && offer.state == lan_mouse_ipc::TransferState::Incoming
                     })
                 });
+                if let Some(tray) = &mut self.tray {
+                    let notices = tray.transfer_notices(&transfers);
+                    for (title, detail) in notices {
+                        self.show_transfer_notice(ctx, title, detail);
+                    }
+                }
                 self.file_transfer.apply_update(receiver, transfers);
             }
             FrontendEvent::Capabilities(capabilities) => {
@@ -693,6 +705,16 @@ impl HopscotApp {
                     .next()
                     .map(|ip| SocketAddr::new(*ip, device.config.port))
             })
+    }
+
+    fn show_transfer_notice(&mut self, ctx: &egui::Context, title: &str, detail: String) {
+        if !ctx.input(|input| input.viewport().focused.unwrap_or(false))
+            && let Some(tray) = &self.tray
+        {
+            tray.notify(title, &detail);
+        } else if title != "Incoming file offer" {
+            self.message = Some(format!("{title} · {detail}"));
+        }
     }
 
     fn incoming_offer_dialog(&mut self, ctx: &egui::Context) {
@@ -1850,25 +1872,10 @@ impl HopscotApp {
                     }
                 }
             }
-            tray::TrayEvent::SendFile => {
-                if self.selected.is_none() {
-                    let eligible = self
-                        .devices
-                        .iter()
-                        .find(|(_, device)| {
-                            Self::peer_addr(device)
-                                .is_some_and(|addr| addr.is_ipv4() && addr.port() != 0)
-                        })
-                        .or_else(|| self.devices.iter().next())
-                        .map(|(&handle, _)| handle);
-                    if let Some(handle) = eligible {
-                        self.select_device(handle);
-                    }
+            tray::TrayEvent::SendTo(handle, kind) => {
+                if let Some(tray) = &mut self.tray {
+                    tray.send_to(handle, kind);
                 }
-                self.file_transfer.open_send();
-                self.page = Page::FileTransfers;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
             tray::TrayEvent::OpenHopscot => {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -2411,7 +2418,14 @@ impl eframe::App for HopscotApp {
             file_transfer_capable: self.capabilities.file_transfer,
         };
         if let Some(tray_handle) = &mut self.tray {
-            tray_handle.sync(snapshot);
+            let recipients = self.devices.iter().filter_map(|(handle, device)| {
+                tray::TrayRecipient::new(*handle, &device.config, &device.state)
+            }).collect();
+            let feedback = tray_handle.picker_feedback();
+            tray_handle.sync(snapshot, recipients);
+            if let Some((title, detail)) = feedback {
+                self.show_transfer_notice(&ctx, title, detail);
+            }
         }
         while let Some(ev) = self.tray.as_ref().and_then(|t| t.poll()) {
             self.handle_tray_action(ev, &ctx);

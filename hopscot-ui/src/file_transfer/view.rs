@@ -54,8 +54,8 @@ impl Filter {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Picker {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Picker {
     Files,
     Folder,
     Destination,
@@ -1160,10 +1160,11 @@ fn open_folder(path: &Path) -> std::io::Result<()> {
     Command::new(program).arg(path).spawn().map(|_| ())
 }
 
-fn native_picker(kind: Picker, start: &Path) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn native_picker(kind: Picker, start: &Path) -> Result<Vec<PathBuf>, String> {
     #[cfg(windows)]
     let output = {
         use std::os::windows::process::CommandExt;
+        let _ = start;
         let picker = match kind {
             Picker::Files => {
                 "$d=New-Object System.Windows.Forms.OpenFileDialog; $d.Multiselect=$true; if($d.ShowDialog() -eq 'OK'){$d.FileNames}"

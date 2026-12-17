@@ -7,6 +7,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
+    net::SocketAddr,
     path::PathBuf,
     process,
     sync::{
@@ -18,20 +19,23 @@ use std::{
     time::Duration,
 };
 
+use crate::file_transfer::{Picker, default_downloads_dir, native_picker, recipient_address};
+use futures::StreamExt;
 use hopscot_ui::brand;
 use lan_mouse_ipc::{
     ClientConfig, ClientHandle, ClientState, FrontendCapabilities, FrontendEvent, FrontendRequest,
+    TransferCommand, TransferState, TransferStatus,
 };
 use tray_icon::{
     Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem},
+    menu::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu},
 };
 
 /// Actions triggered from the native system tray.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrayEvent {
     TogglePause,
-    SendFile,
+    SendTo(ClientHandle, Picker),
     OpenHopscot,
     Quit,
 }
@@ -149,14 +153,52 @@ impl TraySnapshot {
     }
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct TrayRecipient {
+    handle: ClientHandle,
+    name: String,
+    address: SocketAddr,
+}
+
+impl TrayRecipient {
+    pub fn new(handle: ClientHandle, config: &ClientConfig, state: &ClientState) -> Option<Self> {
+        let address = recipient_address(config, state)
+            .filter(|address| address.is_ipv4() && address.port() != 0)?;
+        let name = device_name(config).map_or_else(|| address.ip().to_string(), str::to_owned);
+        Some(Self {
+            handle,
+            name,
+            address,
+        })
+    }
+}
+
+pub(crate) fn device_name(config: &ClientConfig) -> Option<&str> {
+    config
+        .device_info
+        .as_ref()
+        .map(|info| info.hostname.as_str())
+        .filter(|name| !name.is_empty())
+        .or(config.hostname.as_deref())
+}
+
+#[cfg(windows)]
+const TRAY_GUID: u128 = 0x45ca1bde_e3df_4317_91ca_78fe82ef19ac;
+const IPC_TIMEOUT: Duration = Duration::from_secs(4);
+
 /// Owns the native tray icon, context menu items, and event channel.
 pub struct TrayHandle {
     _tray: TrayIcon,
     status_item: MenuItem,
     pause_item: MenuItem,
-    send_file_item: MenuItem,
+    send_menu: Submenu,
+    recipients: Vec<TrayRecipient>,
+    recipient_items: Vec<Submenu>,
+    picker: Option<Receiver<Result<bool, String>>>,
+    transfer_states: Option<BTreeMap<String, TransferState>>,
     events: Receiver<TrayEvent>,
     last: Option<TraySnapshot>,
+    repaint_ctx: Option<egui::Context>,
 }
 
 impl TrayHandle {
@@ -169,7 +211,7 @@ impl TrayHandle {
 
         let status_item = MenuItem::new("Connecting to Hopscot…", false, None);
         let pause_item = MenuItem::new("Pause sharing", false, None);
-        let send_file_item = MenuItem::new("Send file…", false, None);
+        let send_menu = Submenu::new("Send to", false);
         let open_item = MenuItem::new("Open Hopscot", true, None);
         let quit_item = MenuItem::new("Quit", true, None);
 
@@ -178,7 +220,7 @@ impl TrayHandle {
             &status_item,
             &PredefinedMenuItem::separator(),
             &pause_item,
-            &send_file_item,
+            &send_menu,
             &open_item,
             &PredefinedMenuItem::separator(),
             &quit_item,
@@ -186,7 +228,6 @@ impl TrayHandle {
         .map_err(|e| format!("tray menu: {e}"))?;
 
         let pause_id = pause_item.id().clone();
-        let send_id = send_file_item.id().clone();
         let open_id = open_item.id().clone();
         let quit_id = quit_item.id().clone();
 
@@ -195,7 +236,7 @@ impl TrayHandle {
         let tx_menu = Arc::clone(&tx);
         let ctx_menu = repaint_ctx.clone();
         MenuEvent::set_event_handler(Some(Arc::new(move |ev: MenuEvent| {
-            if let Some(mapped) = map_menu_id(ev.id(), &pause_id, &send_id, &open_id, &quit_id) {
+            if let Some(mapped) = map_menu_id(ev.id(), &pause_id, &open_id, &quit_id) {
                 if let Ok(guard) = tx_menu.lock() {
                     let _ = guard.send(mapped);
                 }
@@ -205,6 +246,7 @@ impl TrayHandle {
             }
         })));
 
+        let ctx_icon = repaint_ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
             let open = matches!(
                 ev,
@@ -221,16 +263,19 @@ impl TrayHandle {
                 if let Ok(guard) = tx.lock() {
                     let _ = guard.send(TrayEvent::OpenHopscot);
                 }
-                if let Some(ctx) = &repaint_ctx {
+                if let Some(ctx) = &ctx_icon {
                     ctx.request_repaint();
                 }
             }
         }));
 
-        let tray = TrayIconBuilder::new()
+        let builder = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip("Hopscot")
-            .with_icon(icon)
+            .with_icon(icon);
+        #[cfg(windows)]
+        let builder = builder.with_guid(TRAY_GUID);
+        let tray = builder
             .build()
             .map_err(|e| format!("tray icon build: {e}"))?;
 
@@ -238,22 +283,200 @@ impl TrayHandle {
             _tray: tray,
             status_item,
             pause_item,
-            send_file_item,
+            send_menu,
+            recipients: Vec::new(),
+            recipient_items: Vec::new(),
+            picker: None,
+            transfer_states: None,
             events: rx,
             last: None,
+            repaint_ctx,
         })
     }
 
     /// Updates menu labels/enabled state only when `snapshot` changes.
-    pub fn sync(&mut self, snapshot: TraySnapshot) {
-        if self.last == Some(snapshot) {
+    pub fn sync(&mut self, snapshot: TraySnapshot, recipients: Vec<TrayRecipient>) {
+        if self.last != Some(snapshot) {
+            self.status_item.set_text(snapshot.status_label());
+            self.pause_item.set_text(snapshot.pause_label());
+            self.pause_item.set_enabled(snapshot.connected);
+            self.last = Some(snapshot);
+        }
+        if self.recipients != recipients {
+            for item in self.recipient_items.drain(..) {
+                let _ = self.send_menu.remove(&item);
+            }
+            for recipient in &recipients {
+                let label = format!("{} · {}", recipient.name, recipient.address.ip());
+                let device = Submenu::new(label, true);
+                let files = MenuItem::with_id(
+                    format!("files:{}", recipient.handle),
+                    "Send files…",
+                    true,
+                    None,
+                );
+                let folder = MenuItem::with_id(
+                    format!("folder:{}", recipient.handle),
+                    "Send folder…",
+                    true,
+                    None,
+                );
+                if device.append_items(&[&files, &folder]).is_ok()
+                    && self.send_menu.append(&device).is_ok()
+                {
+                    self.recipient_items.push(device);
+                }
+            }
+            self.recipients = recipients;
+        }
+        self.send_menu.set_enabled(
+            snapshot.send_file_enabled()
+                && !self.recipient_items.is_empty()
+                && self.picker.is_none(),
+        );
+    }
+
+    pub fn send_to(&mut self, handle: ClientHandle, kind: Picker) {
+        if self.picker.is_some() {
             return;
         }
-        self.status_item.set_text(snapshot.status_label());
-        self.pause_item.set_text(snapshot.pause_label());
-        self.pause_item.set_enabled(snapshot.connected);
-        self.send_file_item.set_enabled(snapshot.send_file_enabled());
-        self.last = Some(snapshot);
+        let Some(recipient) = self
+            .recipients
+            .iter()
+            .find(|peer| peer.handle == handle)
+            .cloned()
+        else {
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        self.send_menu.set_enabled(false);
+        self.picker = Some(rx);
+        let ctx = self.repaint_ctx.clone();
+        thread::spawn(move || {
+            let result = send_from_tray(recipient, kind);
+            let _ = tx.send(result);
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub fn picker_feedback(&mut self) -> Option<(&'static str, String)> {
+        let result = self.picker.as_ref()?.try_recv();
+        let result = match result {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err("The file picker stopped.".into()),
+        };
+        self.picker = None;
+        match result {
+            Ok(true) => Some((
+                "File send started",
+                "Waiting for the recipient to accept.".into(),
+            )),
+            Ok(false) => None,
+            Err(error) => Some(("Could not send files", error)),
+        }
+    }
+
+    pub fn transfer_notices(
+        &mut self,
+        transfers: &[TransferStatus],
+    ) -> Vec<(&'static str, String)> {
+        let previous = self.transfer_states.replace(
+            transfers
+                .iter()
+                .map(|row| (row.id.clone(), row.state))
+                .collect(),
+        );
+        transfers
+            .iter()
+            .filter_map(|row| {
+                if previous.as_ref().and_then(|states| states.get(&row.id)) == Some(&row.state) {
+                    return None;
+                }
+                let title = match row.state {
+                    TransferState::Incoming => "Incoming file offer",
+                    _ if previous.is_none() => return None,
+                    TransferState::Completed
+                        if row.local.as_ref().is_some_and(|info| info.incoming) =>
+                    {
+                        "Files received"
+                    }
+                    TransferState::Completed => "Files sent",
+                    TransferState::Failed => "File transfer failed",
+                    TransferState::Declined
+                        if row.local.as_ref().is_some_and(|info| !info.incoming) =>
+                    {
+                        "File offer declined"
+                    }
+                    _ => return None,
+                };
+                let detail = row
+                    .detail
+                    .clone()
+                    .unwrap_or_else(|| crate::file_transfer::transfer_summary(row));
+                Some((title, detail))
+            })
+            .collect()
+    }
+
+    pub fn reset_transfers(&mut self) {
+        self.transfer_states = None;
+    }
+
+    pub fn notify(&self, title: &str, detail: &str) {
+        #[cfg(target_os = "linux")]
+        {
+            let detail = detail
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            if let Ok(mut child) = process::Command::new("notify-send")
+                .args([
+                    "--app-name=Hopscot",
+                    "--icon=io.github.revanthlol.Hopscot",
+                    "--",
+                    title,
+                    &detail,
+                ])
+                .spawn()
+            {
+                thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::Shell::{
+                NIF_GUID, NIF_INFO, NIIF_INFO, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+            };
+            let mut notification = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self._tray.window_handle(),
+                uFlags: NIF_GUID | NIF_INFO,
+                dwInfoFlags: NIIF_INFO,
+                guidItem: windows_sys::core::GUID::from_u128(TRAY_GUID),
+                ..Default::default()
+            };
+            for (dest, source) in notification.szInfoTitle[..63]
+                .iter_mut()
+                .zip(title.encode_utf16())
+            {
+                *dest = source;
+            }
+            for (dest, source) in notification.szInfo[..255]
+                .iter_mut()
+                .zip(detail.encode_utf16())
+            {
+                *dest = source;
+            }
+            // The tray handle owns this window and the GUID identifies its registered icon.
+            unsafe { Shell_NotifyIconW(NIM_MODIFY, &notification) };
+        }
+        #[cfg(not(any(target_os = "linux", windows)))]
+        let _ = (title, detail);
     }
 
     /// Non-blocking poll for tray menu or click actions.
@@ -270,21 +493,90 @@ impl TrayHandle {
 fn map_menu_id(
     id: &MenuId,
     pause_id: &MenuId,
-    send_id: &MenuId,
     open_id: &MenuId,
     quit_id: &MenuId,
 ) -> Option<TrayEvent> {
     if id == pause_id {
         Some(TrayEvent::TogglePause)
-    } else if id == send_id {
-        Some(TrayEvent::SendFile)
     } else if id == open_id {
         Some(TrayEvent::OpenHopscot)
     } else if id == quit_id {
         Some(TrayEvent::Quit)
     } else {
-        None
+        let (kind, handle) = id.as_ref().split_once(':')?;
+        let kind = match kind {
+            "files" => Picker::Files,
+            "folder" => Picker::Folder,
+            _ => return None,
+        };
+        Some(TrayEvent::SendTo(handle.parse().ok()?, kind))
     }
+}
+
+fn send_from_tray(recipient: TrayRecipient, kind: Picker) -> Result<bool, String> {
+    let paths = native_picker(kind, &PathBuf::from(default_downloads_dir()))?;
+    if paths.is_empty() {
+        return Ok(false);
+    }
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| error.to_string())?
+        .block_on(async {
+            tokio::time::timeout(IPC_TIMEOUT, submit_tray_send(recipient, paths))
+                .await
+                .map_err(|_| "The Hopscot service did not respond.".to_owned())?
+        })?;
+    Ok(true)
+}
+
+async fn submit_tray_send(recipient: TrayRecipient, paths: Vec<PathBuf>) -> Result<(), String> {
+    let (mut events, mut requests) = lan_mouse_ipc::connect_async(Some(IPC_TIMEOUT))
+        .await
+        .map_err(|error| error.to_string())?;
+    requests
+        .request(FrontendRequest::Enumerate())
+        .await
+        .map_err(|error| error.to_string())?;
+    requests
+        .request(FrontendRequest::GetClipboardTrust(recipient.handle))
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut current_address_matches = false;
+    while let Some(event) = events.next().await {
+        match event.map_err(|error| error.to_string())? {
+            FrontendEvent::Enumerate(devices) => {
+                current_address_matches = devices.iter().any(|(handle, config, state)| {
+                    *handle == recipient.handle
+                        && recipient_address(config, state) == Some(recipient.address)
+                });
+            }
+            FrontendEvent::ClipboardTrust(trust) if trust.handle == recipient.handle => {
+                let fingerprint = trust
+                    .verified
+                    .filter(|_| current_address_matches)
+                    .ok_or("This recipient needs to be code-paired before sending files.")?;
+                requests
+                    .request(FrontendRequest::FileTransfer(TransferCommand::Send {
+                        fingerprint,
+                        address: recipient.address,
+                        paths,
+                    }))
+                    .await
+                    .map_err(|error| error.to_string())?;
+                while let Some(event) = events.next().await {
+                    if let FrontendEvent::FileTransfer(result) =
+                        event.map_err(|error| error.to_string())?
+                    {
+                        return result.map(|_| ());
+                    }
+                }
+                break;
+            }
+            _ => {}
+        }
+    }
+    Err("The Hopscot service disconnected.".into())
 }
 
 /// Runs the lightweight headless tray host (`hopscot-ui --tray`) for Performance mode.
@@ -309,14 +601,18 @@ pub fn run_headless_tray() {
     let mut paused_outgoing: BTreeSet<ClientHandle> = BTreeSet::new();
 
     loop {
+        #[cfg(windows)]
+        pump_tray_messages();
         while let Ok(msg) = ev_rx.try_recv() {
             match msg {
                 HeadlessMsg::Connected => {
                     connected = true;
+                    let _ = req_tx.send(FrontendRequest::GetCapabilities);
                     let _ = req_tx.send(FrontendRequest::Sync);
                 }
                 HeadlessMsg::Disconnected => {
                     connected = false;
+                    tray.reset_transfers();
                     devices.clear();
                     paused_outgoing.clear();
                 }
@@ -324,7 +620,10 @@ pub fn run_headless_tray() {
                     capabilities = caps;
                 }
                 HeadlessMsg::Event(FrontendEvent::Enumerate(clients)) => {
-                    devices = clients.into_iter().map(|(h, cfg, st)| (h, (cfg, st))).collect();
+                    devices = clients
+                        .into_iter()
+                        .map(|(h, cfg, st)| (h, (cfg, st)))
+                        .collect();
                     paused_outgoing.retain(|h| devices.contains_key(h));
                 }
                 HeadlessMsg::Event(FrontendEvent::Created(h, cfg, st)) => {
@@ -341,17 +640,32 @@ pub fn run_headless_tray() {
                         paused_outgoing.remove(&h);
                     }
                 }
+                HeadlessMsg::Event(FrontendEvent::TransferUpdated { transfers, .. }) => {
+                    for (title, detail) in tray.transfer_notices(&transfers) {
+                        tray.notify(title, &detail);
+                    }
+                }
                 HeadlessMsg::Event(_) => {}
             }
         }
 
         let active_peers = devices.values().filter(|(_, s)| s.active).count();
-        tray.sync(TraySnapshot {
-            connected,
-            paused: !paused_outgoing.is_empty(),
-            active_peers,
-            file_transfer_capable: capabilities.file_transfer,
-        });
+        if let Some((title, detail)) = tray.picker_feedback() {
+            tray.notify(title, &detail);
+        }
+        let recipients = devices
+            .iter()
+            .filter_map(|(handle, (config, state))| TrayRecipient::new(*handle, config, state))
+            .collect();
+        tray.sync(
+            TraySnapshot {
+                connected,
+                paused: !paused_outgoing.is_empty(),
+                active_peers,
+                file_transfer_capable: capabilities.file_transfer,
+            },
+            recipients,
+        );
 
         if let Some(action) = tray.recv_timeout(Duration::from_millis(120)) {
             match action {
@@ -379,11 +693,7 @@ pub fn run_headless_tray() {
                         }
                     }
                 }
-                TrayEvent::SendFile => {
-                    if spawn_gui_window(Some("devices")) {
-                        break;
-                    }
-                }
+                TrayEvent::SendTo(handle, kind) => tray.send_to(handle, kind),
                 TrayEvent::OpenHopscot => {
                     if spawn_gui_window(None) {
                         break;
@@ -391,6 +701,21 @@ pub fn run_headless_tray() {
                 }
                 TrayEvent::Quit => break,
             }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn pump_tray_messages() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+    };
+    let mut message = MSG::default();
+    // The native tray window is owned by the thread running this loop.
+    unsafe {
+        while PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
         }
     }
 }
@@ -506,8 +831,14 @@ mod tests {
 
     #[test]
     fn close_mode_parses_with_normal_default() {
-        assert_eq!(CloseMode::parse("performance"), CloseMode::PerformanceExitGui);
+        assert_eq!(
+            CloseMode::parse("performance"),
+            CloseMode::PerformanceExitGui
+        );
         assert_eq!(CloseMode::parse("normal"), CloseMode::NormalHideToTray);
-        assert_eq!(CloseMode::parse("anything-else"), CloseMode::NormalHideToTray);
+        assert_eq!(
+            CloseMode::parse("anything-else"),
+            CloseMode::NormalHideToTray
+        );
     }
 }

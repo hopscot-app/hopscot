@@ -8,7 +8,7 @@ use std::{
 };
 
 mod view;
-pub(crate) use view::SHARE_ICON;
+pub(crate) use view::{Picker, SHARE_ICON, native_picker};
 
 use lan_mouse_ipc::{TransferCommand, TransferReceiverState, TransferState, TransferStatus};
 
@@ -23,9 +23,20 @@ pub struct FileTransferTarget<'a> {
 
 impl FileTransferTarget<'_> {
     pub fn address_for(device: &crate::Device) -> Option<SocketAddr> {
-        crate::HopscotApp::peer_addr(device)
-            .map(|address| SocketAddr::new(address.ip(), device.config.port))
+        recipient_address(&device.config, &device.state)
     }
+}
+
+pub(crate) fn recipient_address(
+    config: &lan_mouse_ipc::ClientConfig,
+    state: &lan_mouse_ipc::ClientState,
+) -> Option<SocketAddr> {
+    let ip = state
+        .active_addr
+        .map(|address| address.ip())
+        .or_else(|| config.fix_ips.first().copied())
+        .or_else(|| state.ips.iter().next().copied())?;
+    Some(SocketAddr::new(ip, config.port))
 }
 
 pub struct FileTransferUi {
@@ -348,7 +359,7 @@ fn short_fp(fp: &str) -> &str {
     &fp[..fp.len().min(11)]
 }
 
-fn default_downloads_dir() -> String {
+pub(crate) fn default_downloads_dir() -> String {
     resolve_downloads_dir_with(
         cfg!(windows),
         |key| env::var(key).ok(),

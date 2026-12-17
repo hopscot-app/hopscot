@@ -31,6 +31,16 @@ leaves the offers available on the Receive tab. The daemon supplies receiving
 status, recent transfers, and paths to completed local files. This display
 metadata stays on the local GUI connection.
 
+The system tray's Send to menu offers a file picker for multiple files or
+a folder picker for one folder. Selecting the items starts a transfer to
+one code-paired computer. Incoming offers and transfer outcomes appear in
+Hopscot or the desktop notification area.
+
+Updated peers exchange OS, computer name, and username over the authenticated
+pairing connection after confirming the one-time code. Devices shows these
+details and uses the reported OS icon. An older peer can still pair, with its
+name and platform details falling back to those already known locally.
+
 The general Architecture is shown in the following flow chart:
 ```mermaid
 graph TD

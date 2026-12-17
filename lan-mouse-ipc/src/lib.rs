@@ -140,10 +140,19 @@ impl TryFrom<&str> for Position {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub os: String,
+    pub hostname: String,
+    pub username: String,
+}
+
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub struct ClientConfig {
     /// hostname of this client
     pub hostname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_info: Option<DeviceInfo>,
     /// fix ips, determined by the user
     pub fix_ips: Vec<IpAddr>,
     /// both active_addr and addrs can be None / empty so port needs to be stored seperately
@@ -164,6 +173,7 @@ impl Default for ClientConfig {
         Self {
             port: DEFAULT_PORT,
             hostname: Default::default(),
+            device_info: None,
             fix_ips: Default::default(),
             pos: Default::default(),
             offset: 0.0,
