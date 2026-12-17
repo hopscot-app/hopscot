@@ -114,6 +114,19 @@ impl FileTransfer {
         (receiver, statuses)
     }
 
+    pub async fn enable_default_receiver(&self, port: u16) {
+        if !cfg!(any(target_os = "linux", windows)) || self.receiver_state().enabled {
+            return;
+        }
+        let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let Some(home) = std::env::var_os(home) else {
+            return;
+        };
+        if let Err(error) = self.enable(PathBuf::from(home).join("Downloads"), port).await {
+            log::warn!("could not enable file receiving for the first pairing: {error}");
+        }
+    }
+
     pub fn set_peers(&self, paired: HashSet<String>) {
         *self.0.paired.write().expect("paired peers") = paired;
         let changed = {

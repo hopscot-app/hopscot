@@ -654,6 +654,7 @@ impl Config {
         fingerprints: HashMap<String, String>,
         crossing_sync: crate::design_sync::Policy,
         repairing: Option<(&str, std::net::SocketAddr)>,
+        enable_clipboard: bool,
     ) -> Result<(), io::Error> {
         let old = self.config_toml.clone();
         self.set_clients(clients);
@@ -670,7 +671,12 @@ impl Config {
             config
                 .clipboard_pairings
                 .insert(address.to_string(), fingerprint.to_owned());
-            if config
+            if enable_clipboard && cfg!(any(target_os = "linux", windows)) {
+                config.clipboard_peer = Some(crate::clipboard::Peer {
+                    fingerprint: fingerprint.to_owned(),
+                    address,
+                });
+            } else if config
                 .clipboard_peer
                 .as_ref()
                 .is_some_and(|peer| peer.fingerprint == fingerprint || peer.address == address)

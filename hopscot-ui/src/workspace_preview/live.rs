@@ -240,7 +240,6 @@ impl HopscotApp {
                     .color(p.text_dim()),
             );
 
-            self.incoming_offer_banner(ui);
             let since = crate::arrive::group(ui, "devices-arrangement");
             crate::arrive::item(ui, since, 0, |ui| {
                 view.arrangement_and_device_panel(ui, Some(self))

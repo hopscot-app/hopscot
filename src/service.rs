@@ -241,7 +241,7 @@ impl Service {
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
                 event = self.resolver.event() => self.handle_resolver_event(event),
-                Some(update) = self.pairing_rx.recv() => self.handle_pairing_update(update),
+                Some(update) = self.pairing_rx.recv() => self.handle_pairing_update(update).await,
                 fingerprint = self.rejected_peers.recv() => {
                     let fingerprint = fingerprint.expect("channel closed");
                     self.notify_frontend(FrontendEvent::ConnectionAttempt { fingerprint });
@@ -519,7 +519,7 @@ impl Service {
         });
     }
 
-    fn handle_pairing_update(&mut self, update: PairingUpdate) {
+    async fn handle_pairing_update(&mut self, update: PairingUpdate) {
         match update {
             PairingUpdate::Code { id, code, port } => {
                 if self
@@ -553,17 +553,23 @@ impl Service {
                     result
                 };
                 self.pairing = None;
-                let result = result
-                    .map_err(|e| e.to_string())
-                    .and_then(|peer| self.persist_pairing(peer, hosting));
+                let result = match result {
+                    Ok(peer) => self.persist_pairing(peer, hosting).await,
+                    Err(error) => Err(error.to_string()),
+                };
                 self.notify_frontend(FrontendEvent::PairingFinished { id, result });
             }
         }
     }
 
-    fn persist_pairing(&mut self, peer: PairedPeer, hosting: bool) -> Result<SocketAddr, String> {
+    async fn persist_pairing(
+        &mut self,
+        peer: PairedPeer,
+        hosting: bool,
+    ) -> Result<SocketAddr, String> {
         let mut keys = self.authorized_keys.read().expect("lock").clone();
         let mut policy = self.config.crossing_sync();
+        let first_pairing = !keys.keys().any(|key| policy.has_pairing(key));
         policy.record_pairing(&peer.fingerprint, hosting);
         keys.entry(peer.fingerprint.clone())
             .or_insert_with(|| peer.address.ip().to_string());
@@ -582,7 +588,7 @@ impl Service {
             port: peer.address.port(),
             pos: Position::Right,
             offset: 0.0,
-            active: false,
+            active: first_pairing && self.client_manager.client_at(Position::Right).is_none(),
             enter_hook: None,
             leave_hook: None,
         });
@@ -593,6 +599,7 @@ impl Service {
                 keys.clone(),
                 policy,
                 Some((&peer.fingerprint, peer.address)),
+                first_pairing,
             )
             .map_err(|error| format!("could not save the paired peer: {error}"))?;
         *self.authorized_keys.write().expect("lock") = keys.clone();
@@ -600,10 +607,19 @@ impl Service {
         self.reload_clipboard_settings();
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
         if let Some(client) = new_client {
-            let handle = self.client_manager.add_with_config(client);
+            let active = client.active;
+            let handle = self
+                .client_manager
+                .add_with_config(ConfigClient { active: false, ..client });
+            if active {
+                self.activate_client(handle);
+            }
             if let Some((config, state)) = self.client_manager.get_state(handle) {
                 self.notify_frontend(FrontendEvent::Created(handle, config, state));
             }
+        }
+        if first_pairing {
+            self.file_transfer.enable_default_receiver(self.port).await;
         }
         Ok(peer.address)
     }
@@ -651,7 +667,7 @@ impl Service {
         clients.push(client.clone());
         let keys = self.authorized_keys.read().expect("lock").clone();
         self.config
-            .save_pairing(clients, keys, self.config.crossing_sync(), None)
+            .save_pairing(clients, keys, self.config.crossing_sync(), None, false)
             .map_err(|error| format!("Could not save the device: {error}"))?;
         let handle = self.client_manager.add_with_config(client);
         let (config, state) = self.client_manager.get_state(handle).expect("new client");

@@ -128,6 +128,7 @@ struct HopscotApp {
     clipboard_error: Option<String>,
     clipboard_polled_at: Option<Instant>,
     file_transfer: file_transfer::FileTransferUi,
+    deferred_file_offers: BTreeSet<String>,
     last_theme_t: f32,
     sidebar_collapsed: bool,
     multi_monitor_preview: bool,
@@ -216,6 +217,7 @@ impl HopscotApp {
             clipboard_error: None,
             clipboard_polled_at: None,
             file_transfer: file_transfer::FileTransferUi::default(),
+            deferred_file_offers: BTreeSet::new(),
             last_theme_t: if light_theme { 1.0 } else { 0.0 },
             sidebar_collapsed: false,
             multi_monitor_preview: false,
@@ -272,6 +274,7 @@ impl HopscotApp {
                 self.clipboard_error = None;
                 self.clipboard_polled_at = None;
                 self.file_transfer.reset_live_state();
+                self.deferred_file_offers.clear();
                 self.paused_outgoing.clear();
                 self.crossing = None;
                 self.device_confirmation = None;
@@ -300,6 +303,7 @@ impl HopscotApp {
                 self.clipboard_error = None;
                 self.clipboard_polled_at = None;
                 self.file_transfer.reset_live_state();
+                self.deferred_file_offers.clear();
                 self.paused_outgoing.clear();
                 self.crossing = None;
                 self.device_confirmation = None;
@@ -327,6 +331,11 @@ impl HopscotApp {
                 receiver,
                 transfers,
             } => {
+                self.deferred_file_offers.retain(|id| {
+                    transfers.iter().any(|offer| {
+                        &offer.id == id && offer.state == lan_mouse_ipc::TransferState::Incoming
+                    })
+                });
                 self.file_transfer.apply_update(receiver, transfers);
             }
             FrontendEvent::Capabilities(capabilities) => {
@@ -686,95 +695,74 @@ impl HopscotApp {
             })
     }
 
-    fn incoming_offer_banner(&mut self, ui: &mut egui::Ui) {
-        if !self.capabilities.file_transfer {
+    fn incoming_offer_dialog(&mut self, ctx: &egui::Context) {
+        if !self.capabilities.file_transfer || !self.connected {
             return;
         }
-        let offers: Vec<(String, String, String)> = self
+        let offers: Vec<_> = self
             .file_transfer
             .incoming_offers()
             .into_iter()
-            .map(|offer| {
-                (
-                    offer.id.clone(),
-                    file_transfer::peer_label(&offer.peer, &self.authorized),
-                    file_transfer::transfer_summary(offer),
-                )
-            })
+            .filter(|offer| !self.deferred_file_offers.contains(&offer.id))
             .collect();
         if offers.is_empty() {
             return;
         }
         let p = self.palette;
-        let mut action: Option<(bool, String)> = None;
-        let mut view_clicked = false;
-        Frame::new()
-            .fill(p.inset())
-            .corner_radius(theme::SURFACE_RADIUS)
-            .stroke(Stroke::new(1.0, p.accent.gamma_multiply(0.35)))
-            .inner_margin(Margin::same(14))
-            .show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(
-                    RichText::new("INCOMING FILE OFFER")
-                        .font(theme::semibold(10.5))
-                        .color(p.accent),
-                );
-                for (idx, (id, peer, summary)) in offers.into_iter().enumerate() {
-                    if idx > 0 {
-                        widgets::separator(ui, p);
-                    } else {
-                        ui.add_space(6.0);
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("{peer} · {summary}"))
-                                .font(theme::regular(12.5))
-                                .color(p.text()),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui
-                                .add_enabled_ui(self.connected, |ui| {
-                                    widgets::pill(ui, "Decline", Some(theme::glyph::X), false, p)
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                action = Some((false, id.clone()));
-                            }
-                            if ui
-                                .add_enabled_ui(self.connected, |ui| {
-                                    widgets::pill(ui, "Accept", Some(theme::glyph::CHECK), true, p)
-                                })
-                                .inner
-                                .clicked()
-                            {
-                                action = Some((true, id.clone()));
-                            }
-                            if widgets::pill(ui, "View", None, false, p).clicked() {
-                                view_clicked = true;
-                            }
-                        });
-                    });
-                }
-            });
-        ui.add_space(14.0);
-        if view_clicked {
-            if self.selected.is_none()
-                && let Some(&first) = self.devices.keys().next()
-            {
-                self.select_device(first);
-            }
-            self.file_transfer.open_receive();
-            self.page = Page::FileTransfers;
-        }
-        if let Some((accept, id)) = action {
-            let cmd = if accept {
-                TransferCommand::Accept { id }
+        let mut command = None;
+        let modal = widgets::dialog("incoming-file-offers", p).show(ctx, |ui| {
+            ui.set_width(420.0_f32.min((ctx.content_rect().width() - 60.0).max(0.0)));
+            ui.heading(if offers.len() == 1 {
+                "Incoming file offer"
             } else {
-                TransferCommand::Decline { id }
-            };
-            self.request_transfer(cmd);
+                "Incoming file offers"
+            });
+            if let Some(error) = self.file_transfer.error() {
+                ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
+            }
+            egui::ScrollArea::vertical()
+                .max_height(ctx.content_rect().height() * 0.45)
+                .show(ui, |ui| {
+                    for (index, offer) in offers.iter().enumerate() {
+                        if index > 0 {
+                            widgets::separator(ui, p);
+                        }
+                        ui.push_id(&offer.id, |ui| {
+                            let peer = file_transfer::peer_label(&offer.peer, &self.authorized);
+                            ui.label(RichText::new(peer).strong());
+                            ui.label(file_transfer::transfer_summary(offer));
+                            ui.add_enabled_ui(!self.file_transfer.command_pending(), |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if widgets::pill(ui, "Decline", Some(theme::glyph::X), false, p)
+                                        .clicked()
+                                    {
+                                        command = Some(TransferCommand::Decline {
+                                            id: offer.id.clone(),
+                                        });
+                                    }
+                                    if widgets::pill(ui, "Accept", Some(theme::glyph::CHECK), true, p)
+                                        .clicked()
+                                    {
+                                        command = Some(TransferCommand::Accept {
+                                            id: offer.id.clone(),
+                                        });
+                                    }
+                                });
+                            });
+                        });
+                    }
+                });
+            ui.add_space(8.0);
+            if ui.button("Review later").clicked() {
+                ui.close();
+            }
+        });
+        if modal.should_close() {
+            self.deferred_file_offers
+                .extend(offers.iter().map(|offer| offer.id.clone()));
+        }
+        if let Some(command) = command {
+            self.request_transfer(command);
         }
     }
 
@@ -2520,8 +2508,10 @@ impl eframe::App for HopscotApp {
         self.toast(&ctx, now);
         if self.device_confirmation.is_some() {
             self.device_confirmation(&ctx);
-        } else {
+        } else if self.pending_authorization.is_some() {
             self.authorization_dialog(&ctx);
+        } else {
+            self.incoming_offer_dialog(&ctx);
         }
     }
 }

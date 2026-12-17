@@ -85,7 +85,6 @@ impl FileTransferUi {
         &self.transfers
     }
 
-    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -144,6 +143,10 @@ impl FileTransferUi {
         }
     }
 
+    pub fn command_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub fn begin_command(&mut self, command: &TransferCommand) -> bool {
         if self.pending.is_some() {
             return false;
@@ -154,10 +157,6 @@ impl FileTransferUi {
         }
         self.pending = Some(command.clone());
         true
-    }
-
-    pub fn open_receive(&mut self) {
-        self.receiving_tab = true;
     }
 
     pub fn open_send(&mut self) {

@@ -33,13 +33,16 @@ impl DaemonProcess {
         let temp = tempfile::tempdir().unwrap();
         let runtime_dir = temp.path().join("run");
         let config_home = temp.path().join("cfg");
+        let home = temp.path().join("home");
         fs::create_dir_all(&runtime_dir).unwrap();
         fs::create_dir_all(&config_home).unwrap();
+        fs::create_dir_all(home.join("Downloads")).unwrap();
         let config_path = config_home.join("hopscot/config.toml");
         let cert_path = config_home.join("hopscot/cert.pem");
         let port = free_port();
 
         let child = Command::new(env!("CARGO_BIN_EXE_hopscot"))
+            .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env("XDG_CONFIG_HOME", &config_home)
             .env("HOPSCOT_LOG_LEVEL", "warn")
@@ -453,20 +456,23 @@ async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification
         if let FrontendEvent::ClipboardTrust(trust) = alice_ipc.next_event().await {
             assert_eq!(trust.handle, bob_handle);
             assert_eq!(trust.verified.as_deref(), Some(bob_fp.as_str()));
-            assert!(!trust.configured);
+            assert!(trust.configured_here);
             assert!(trust.candidates.iter().any(|(key, _)| key == &bob_fp));
             break;
         }
     }
 
-    // Enable receiving on Bob via the real `hopscot cli transfer enable` command.
+    // Switch Bob from the default destination to this test's inbox.
     let rx_root = tempfile::tempdir().unwrap();
     let rx_dir = rx_root.path().join("inbox");
     fs::create_dir(&rx_dir).unwrap();
     let canon_rx = fs::canonicalize(&rx_dir).unwrap();
 
+    bob.cli_ok(&["transfer", "disable"]);
     bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
-    let (rx_state, _) = bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
+    let (rx_state, _) = bob_ipc
+        .wait_for_transfer_update(|rx, _| rx.directory.as_deref() == Some(canon_rx.as_path()))
+        .await;
     assert_eq!(rx_state.directory.as_deref(), Some(canon_rx.as_path()));
 
     let status_out = bob.cli_ok(&["transfer", "status"]);
@@ -570,6 +576,7 @@ async fn decline_cancel_disable_and_port_change_lifecycle() {
     let rx_root = tempfile::tempdir().unwrap();
     let rx_dir = rx_root.path().join("inbox");
     fs::create_dir(&rx_dir).unwrap();
+    bob.cli_ok(&["transfer", "disable"]);
     bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
     bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
 
@@ -777,6 +784,7 @@ async fn collision_empty_dir_symlink_and_unpaired_rejections() {
     let rx_root = tempfile::tempdir().unwrap();
     let rx_dir = rx_root.path().join("inbox");
     fs::create_dir(&rx_dir).unwrap();
+    bob.cli_ok(&["transfer", "disable"]);
     bob.cli_ok(&["transfer", "enable", rx_dir.to_str().unwrap()]);
     bob_ipc.wait_for_transfer_update(|rx, _| rx.enabled).await;
     let bob_addr = format!("127.0.0.1:{}", bob.port);

@@ -7,6 +7,12 @@ an event is either a mouse or keyboard event for now.
 
 ## Desktop input settings
 
+The first successful code pairing enables keyboard and mouse sharing for the
+new device. On Linux and Windows it also selects that device for clipboard
+sync and starts receiving files into the existing Downloads folder. Incoming
+files still require Accept for each offer. File receiving applies to the
+running daemon session and can be switched off from File transfers.
+
 Settings shows the daemon's configured release shortcut and offers capture and
 emulation retries when the corresponding input backend is disabled. The Devices
 page previews crossing animation edits locally. Apply saves both profiles to
@@ -20,8 +26,10 @@ place. After a successful port change, enable receiving again on the File
 transfers page. Paired computers must use the new port for this device.
 
 The File transfers page keeps staged files when switching between Send and
-Receive. The daemon supplies receiving status, recent transfers, and paths to
-completed local files. This display metadata stays on the local GUI connection.
+Receive. The desktop app shows incoming offers in a modal. Dismissing it
+leaves the offers available on the Receive tab. The daemon supplies receiving
+status, recent transfers, and paths to completed local files. This display
+metadata stays on the local GUI connection.
 
 The general Architecture is shown in the following flow chart:
 ```mermaid
