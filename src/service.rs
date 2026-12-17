@@ -61,12 +61,33 @@ pub enum ServiceError {
 
 type TransferReply = (u64, Result<Vec<lan_mouse_ipc::TransferStatus>, String>);
 
+enum OutboundControlReply {
+    LayoutSync {
+        handle: ClientHandle,
+        outcome: lan_mouse_ipc::LayoutSyncOutcome,
+    },
+    CrossingPush {
+        fingerprint: String,
+        outcome: crate::peer_control::SendOutcome,
+    },
+    CrossingFetch {
+        fingerprint: String,
+        outcome: crate::peer_control::SendOutcome,
+    },
+}
+
 pub struct Service {
     file_transfer: crate::file_transfer::FileTransfer,
     transfer_updates: tokio::sync::watch::Receiver<u64>,
     transfer_reply_tx: tokio::sync::mpsc::Sender<TransferReply>,
     transfer_reply_rx: tokio::sync::mpsc::Receiver<TransferReply>,
     transfer_jobs: std::sync::Arc<tokio::sync::Semaphore>,
+    control_rx: tokio::sync::mpsc::UnboundedReceiver<crate::peer_control::InboundControl>,
+    control_reply_tx: tokio::sync::mpsc::UnboundedSender<OutboundControlReply>,
+    control_reply_rx: tokio::sync::mpsc::UnboundedReceiver<OutboundControlReply>,
+    crossing_transfer: HashMap<String, (lan_mouse_ipc::CrossingTransferState, Option<String>)>,
+    crossing_selected_handle: Option<ClientHandle>,
+    local_gui_screen_size: Option<(u32, u32)>,
     clipboard: crate::clipboard::Clipboard,
     /// configuration
     config: Config,
@@ -138,11 +159,14 @@ impl Service {
             authorized_keys.clone(),
             client_manager.clone(),
         );
+        let (control_tx, control_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (control_reply_tx, control_reply_rx) = tokio::sync::mpsc::unbounded_channel();
         let listener = LanMouseListener::new(
             config.port(),
             cert.clone(),
             authorized_keys.clone(),
             clipboard.clone(),
+            control_tx,
         )
         .await?;
         let (rejected_tx, rejected_peers) = channel();
@@ -179,6 +203,12 @@ impl Service {
             transfer_reply_tx,
             transfer_reply_rx,
             transfer_jobs: std::sync::Arc::new(tokio::sync::Semaphore::new(8)),
+            control_rx,
+            control_reply_tx,
+            control_reply_rx,
+            crossing_transfer: HashMap::new(),
+            crossing_selected_handle: None,
+            local_gui_screen_size: None,
             clipboard,
             config,
             capture,
@@ -232,6 +262,12 @@ impl Service {
                 request = self.frontend_listener.next() => self.handle_frontend_request(request).await,
                 Some((client, result)) = self.transfer_reply_rx.recv() => {
                     let _ = self.frontend_listener.reply(client, FrontendEvent::FileTransfer(result)).await;
+                }
+                Some(control) = self.control_rx.recv() => {
+                    self.handle_inbound_control(control);
+                }
+                Some(reply) = self.control_reply_rx.recv() => {
+                    self.handle_outbound_control_reply(reply);
                 }
                 Ok(()) = self.transfer_updates.changed() => {
                     let (receiver, transfers) = self.file_transfer.state();
@@ -355,6 +391,8 @@ impl Service {
                                 clipboard_trust: true,
                                 file_transfer: cfg!(any(target_os = "linux", windows)),
                                 input_settings: true,
+                                arrangement_sync: true,
+                                crossing_sync: true,
                             }),
                         )
                         .await;
@@ -388,6 +426,61 @@ impl Service {
                     self.frontend_listener
                         .reply(client, FrontendEvent::CrossingSettingsSaved(result))
                         .await;
+                }
+            }
+            FrontendRequest::GetCrossingSyncState(handle) => {
+                self.crossing_selected_handle = handle;
+                if let Some(client) = client {
+                    let snapshot = self.crossing_sync_snapshot(handle);
+                    let _ = self
+                        .frontend_listener
+                        .reply(client, FrontendEvent::CrossingSyncState(snapshot))
+                        .await;
+                }
+            }
+            FrontendRequest::SaveCrossingSync {
+                value,
+                handle,
+                approve,
+                sync_now,
+            } => {
+                self.crossing_selected_handle = handle;
+                let result = self.save_crossing_sync(value, handle, approve, sync_now);
+                if let Some(client) = client {
+                    let _ = self
+                        .frontend_listener
+                        .reply(client, FrontendEvent::CrossingSettingsSaved(result))
+                        .await;
+                }
+                let snapshot = self.crossing_sync_snapshot(handle);
+                self.notify_frontend(FrontendEvent::CrossingSyncState(snapshot));
+            }
+            FrontendRequest::UpdateLayout {
+                handle,
+                pos,
+                offset,
+                screen_size,
+            } => {
+                if let Some(size) = screen_size.filter(|(w, h)| *w > 0 && *h > 0) {
+                    self.local_gui_screen_size = Some(size);
+                }
+                match self.apply_local_layout(handle, pos, offset) {
+                    Ok(_) => self.spawn_layout_sync(handle, pos, offset),
+                    Err(err) => self.notify_frontend(FrontendEvent::LayoutSync {
+                        handle,
+                        outcome: lan_mouse_ipc::LayoutSyncOutcome::DiskError(err),
+                    }),
+                }
+            }
+            FrontendRequest::SyncLayout {
+                handle,
+                screen_size,
+            } => {
+                if let Some(size) = screen_size.filter(|(w, h)| *w > 0 && *h > 0) {
+                    self.local_gui_screen_size = Some(size);
+                }
+                if let Some((config, _)) = self.client_manager.get_state(handle) {
+                    self.spawn_layout_sync(handle, config.pos, config.offset);
                 }
             }
             FrontendRequest::AddManualPeer { host, port } => {
@@ -588,15 +681,33 @@ impl Service {
                 client.device_info = peer.device_info.clone();
             }
         }
+        let preferred_edge = if hosting {
+            Position::Right
+        } else {
+            Position::Left
+        };
+        let starting_edge = [
+            preferred_edge,
+            Position::Right,
+            Position::Left,
+            Position::Top,
+            Position::Bottom,
+        ]
+        .into_iter()
+        .find(|edge| {
+            self.client_manager.client_at(*edge).is_none()
+                && clients.iter().all(|client| client.pos != *edge)
+        })
+        .unwrap_or(preferred_edge);
         let new_client = existing.is_none()
         .then(|| ConfigClient {
             hostname: Some(peer.address.ip().to_string()),
             device_info: peer.device_info.clone(),
             ips: HashSet::from([peer.address.ip()]),
             port: peer.address.port(),
-            pos: Position::Right,
+            pos: starting_edge,
             offset: 0.0,
-            active: first_pairing && self.client_manager.client_at(Position::Right).is_none(),
+            active: first_pairing && self.client_manager.client_at(starting_edge).is_none(),
             enter_hook: None,
             leave_hook: None,
         });
@@ -784,6 +895,606 @@ impl Service {
             self.authorized_keys.clone(),
         );
         serde_json::to_value(settings).map_err(|error| error.to_string())
+    }
+
+    fn local_display_size(&self) -> Option<(u32, u32)> {
+        crate::display::primary_display_size().or(self.local_gui_screen_size)
+    }
+
+    fn peer_display_name(config: &ClientConfig) -> String {
+        config
+            .device_info
+            .as_ref()
+            .map(|info| info.hostname.clone())
+            .filter(|name| !name.is_empty())
+            .or_else(|| config.hostname.clone().filter(|name| !name.is_empty()))
+            .or_else(|| config.fix_ips.first().map(ToString::to_string))
+            .unwrap_or_else(|| "Paired computer".into())
+    }
+
+    fn collect_peer_addrs(
+        config: &ClientConfig,
+        state: &ClientState,
+        paired_addr: Option<SocketAddr>,
+    ) -> Vec<SocketAddr> {
+        let mut addrs = Vec::new();
+        let mut push_unique = |addr: SocketAddr| {
+            if !addrs.contains(&addr) {
+                addrs.push(addr);
+            }
+        };
+        if let Some(active) = state.active_addr {
+            push_unique(SocketAddr::new(active.ip(), config.port));
+            push_unique(active);
+        }
+        for ip in config
+            .fix_ips
+            .iter()
+            .chain(state.dns_ips.iter())
+            .chain(state.ips.iter())
+        {
+            push_unique(SocketAddr::new(*ip, config.port));
+        }
+        if let Some(addr) = paired_addr {
+            push_unique(SocketAddr::new(addr.ip(), config.port));
+            push_unique(addr);
+        }
+        addrs
+    }
+
+    fn resolve_paired_peer(&self, handle: ClientHandle) -> Option<(String, String, Vec<SocketAddr>)> {
+        let (config, state) = self.client_manager.get_state(handle)?;
+        let trust = self.clipboard_trust(handle);
+        let fp = trust.verified?;
+        let name = trust
+            .candidates
+            .iter()
+            .find(|(k, _)| *k == fp)
+            .map(|(_, n)| n.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| Self::peer_display_name(&config));
+        let paired_addr = self
+            .config
+            .clipboard_pairings()
+            .into_iter()
+            .flatten()
+            .find(|(_, key)| **key == fp)
+            .and_then(|(addr, _)| addr.parse::<SocketAddr>().ok());
+        let addrs = Self::collect_peer_addrs(&config, &state, paired_addr);
+        Some((fp, name, addrs))
+    }
+
+    fn resolve_client_by_fingerprint(&self, fingerprint: &str) -> Result<ClientHandle, String> {
+        if !self
+            .authorized_keys
+            .read()
+            .expect("lock")
+            .contains_key(fingerprint)
+        {
+            return Err("Peer certificate is not authorized.".into());
+        }
+        if !self.config.crossing_sync().has_pairing(fingerprint) {
+            return Err("Peer has no active code pairing.".into());
+        }
+        let paired_addrs: Vec<SocketAddr> = self
+            .config
+            .clipboard_pairings()
+            .into_iter()
+            .flatten()
+            .filter(|(_, key)| **key == fingerprint)
+            .filter_map(|(addr, _)| addr.parse::<SocketAddr>().ok())
+            .collect();
+        let mut matches = Vec::new();
+        for (handle, config, state) in self.client_manager.get_client_states() {
+            if paired_addrs
+                .iter()
+                .any(|addr| clipboard_address_matches(&config, &state, *addr))
+            {
+                matches.push(handle);
+            }
+        }
+        if matches.len() == 1 {
+            Ok(matches[0])
+        } else if matches.is_empty() {
+            Err("No configured device matches that pairing.".into())
+        } else {
+            Err("Multiple configured devices match that pairing.".into())
+        }
+    }
+
+    fn resolve_addrs_for_fingerprint(&self, fingerprint: &str) -> Option<(String, Vec<SocketAddr>)> {
+        let handle = self.resolve_client_by_fingerprint(fingerprint).ok()?;
+        let (_, name, addrs) = self.resolve_paired_peer(handle)?;
+        Some((name, addrs))
+    }
+
+    fn try_save_config(&mut self) -> Result<(), String> {
+        self.config.set_clients(self.client_configs());
+        let authorized_keys = self.authorized_keys.read().expect("lock").clone();
+        self.config.set_authorized_keys(authorized_keys);
+        self.config
+            .write_back()
+            .map_err(|error| format!("Could not save configuration: {error}"))
+    }
+
+    fn apply_local_layout(
+        &mut self,
+        handle: ClientHandle,
+        pos: Position,
+        offset: f32,
+    ) -> Result<Option<String>, String> {
+        if !offset.is_finite() || !(-1.0..=1.0).contains(&offset) {
+            return Err("Alignment offset must be finite and within -1.0..=1.0.".into());
+        }
+        let Some((prev_config, prev_state)) = self.client_manager.get_state(handle) else {
+            return Err("Selected device no longer exists.".into());
+        };
+        let displaced_handle = if prev_state.active {
+            self.client_manager.client_at(pos).filter(|other| *other != handle)
+        } else {
+            None
+        };
+        let displaced_name = displaced_handle.and_then(|other| {
+            self.client_manager
+                .get_state(other)
+                .map(|(cfg, _)| Self::peer_display_name(&cfg))
+        });
+
+        self.client_manager.set_offset(handle, offset);
+        let pos_changed = self.client_manager.set_pos(handle, pos);
+        if let Err(err) = self.try_save_config() {
+            self.client_manager.set_offset(handle, prev_config.offset);
+            self.client_manager.set_pos(handle, prev_config.pos);
+            return Err(err);
+        }
+
+        if pos_changed {
+            self.deactivate_client(handle);
+            self.activate_client(handle);
+        }
+        self.broadcast_client(handle);
+        Ok(displaced_name)
+    }
+
+    fn spawn_layout_sync(&mut self, handle: ClientHandle, edge: Position, offset: f32) {
+        let Some((fingerprint, name, addrs)) = self.resolve_paired_peer(handle) else {
+            self.notify_frontend(FrontendEvent::LayoutSync {
+                handle,
+                outcome: lan_mouse_ipc::LayoutSyncOutcome::NotPaired,
+            });
+            return;
+        };
+        if addrs.is_empty() {
+            self.notify_frontend(FrontendEvent::LayoutSync {
+                handle,
+                outcome: lan_mouse_ipc::LayoutSyncOutcome::PeerOffline,
+            });
+            return;
+        }
+        let screen_size = self.local_display_size();
+        let cert = self.certificate.clone();
+        let tx = self.control_reply_tx.clone();
+        tokio::task::spawn_local(async move {
+            let outcome = match crate::peer_control::send_request(
+                &addrs,
+                &fingerprint,
+                &name,
+                &cert,
+                &crate::peer_control::ControlRequest::SetLayout {
+                    edge,
+                    offset,
+                    screen_size,
+                },
+            )
+            .await
+            {
+                crate::peer_control::SendOutcome::Response(
+                    crate::peer_control::ControlResponse::LayoutResult {
+                        ok: true,
+                        displaced,
+                        ..
+                    },
+                ) => lan_mouse_ipc::LayoutSyncOutcome::Synced { displaced },
+                crate::peer_control::SendOutcome::Response(
+                    crate::peer_control::ControlResponse::LayoutResult {
+                        ok: false, error, ..
+                    },
+                ) => lan_mouse_ipc::LayoutSyncOutcome::Rejected(
+                    error.unwrap_or_else(|| "Peer rejected the layout update.".into()),
+                ),
+                crate::peer_control::SendOutcome::Response(_) => {
+                    lan_mouse_ipc::LayoutSyncOutcome::PeerUnsupported
+                }
+                crate::peer_control::SendOutcome::PeerOffline => {
+                    lan_mouse_ipc::LayoutSyncOutcome::PeerOffline
+                }
+                crate::peer_control::SendOutcome::PeerUnsupported => {
+                    lan_mouse_ipc::LayoutSyncOutcome::PeerUnsupported
+                }
+                crate::peer_control::SendOutcome::TimedOut => {
+                    lan_mouse_ipc::LayoutSyncOutcome::TimedOut
+                }
+            };
+            let _ = tx.send(OutboundControlReply::LayoutSync { handle, outcome });
+        });
+    }
+
+    fn save_crossing_sync(
+        &mut self,
+        value: serde_json::Value,
+        handle: Option<ClientHandle>,
+        approve: bool,
+        sync_now: bool,
+    ) -> Result<serde_json::Value, String> {
+        let settings = serde_json::from_value::<input_emulation::CrossingSettings>(value)
+            .map_err(|error| format!("Invalid crossing settings: {error}"))?
+            .bounded();
+        let mut policy = self.config.crossing_sync();
+        let selected_peer = handle.and_then(|h| self.resolve_paired_peer(h));
+        if let Some((fp, _, _)) = &selected_peer {
+            policy.approve_peer(fp, approve);
+        }
+        self.config
+            .save_crossing_state(settings, policy.clone())
+            .map_err(|error| format!("Could not save crossing settings: {error}"))?;
+        crate::design_sync::configure(Some(settings), policy.clone(), self.authorized_keys.clone());
+
+        if sync_now && settings.mode == input_emulation::CrossingMode::Shared {
+            if let Some((fp, _, _)) = &selected_peer {
+                match policy.role_for(fp) {
+                    Some(crate::design_sync::PeerRole::Follower) => {
+                        self.spawn_crossing_push(fp);
+                        // Also push updated host settings to all other approved followers.
+                        let others: Vec<String> = policy
+                            .share_with
+                            .iter()
+                            .filter(|other| *other != fp)
+                            .cloned()
+                            .collect();
+                        for other_fp in others {
+                            self.spawn_crossing_push(&other_fp);
+                        }
+                    }
+                    Some(crate::design_sync::PeerRole::Owner) if approve => {
+                        self.spawn_crossing_fetch(fp);
+                    }
+                    _ => {}
+                }
+            } else {
+                // No specific peer selected on host: sync to all approved followers.
+                for follower_fp in policy.share_with.clone() {
+                    self.spawn_crossing_push(&follower_fp);
+                }
+            }
+        }
+
+        serde_json::to_value(settings).map_err(|error| error.to_string())
+    }
+
+    fn spawn_crossing_push(&mut self, fingerprint: &str) {
+        let Ok(preset_toml) = crate::design_sync::export_preset_for_peer(fingerprint) else {
+            return;
+        };
+        let Some((name, addrs)) = self.resolve_addrs_for_fingerprint(fingerprint) else {
+            self.crossing_transfer.insert(
+                fingerprint.to_owned(),
+                (
+                    lan_mouse_ipc::CrossingTransferState::PeerOffline,
+                    Some("Device address is unavailable.".into()),
+                ),
+            );
+            return;
+        };
+        let fp = fingerprint.to_owned();
+        let cert = self.certificate.clone();
+        let tx = self.control_reply_tx.clone();
+        tokio::task::spawn_local(async move {
+            let outcome = crate::peer_control::send_request(
+                &addrs,
+                &fp,
+                &name,
+                &cert,
+                &crate::peer_control::ControlRequest::PushCrossingPreset { preset_toml },
+            )
+            .await;
+            let _ = tx.send(OutboundControlReply::CrossingPush {
+                fingerprint: fp,
+                outcome,
+            });
+        });
+    }
+
+    fn spawn_crossing_fetch(&mut self, fingerprint: &str) {
+        let Some((name, addrs)) = self.resolve_addrs_for_fingerprint(fingerprint) else {
+            self.crossing_transfer.insert(
+                fingerprint.to_owned(),
+                (
+                    lan_mouse_ipc::CrossingTransferState::PeerOffline,
+                    Some("Owner device address is unavailable.".into()),
+                ),
+            );
+            return;
+        };
+        let fp = fingerprint.to_owned();
+        let cert = self.certificate.clone();
+        let tx = self.control_reply_tx.clone();
+        tokio::task::spawn_local(async move {
+            let outcome = crate::peer_control::send_request(
+                &addrs,
+                &fp,
+                &name,
+                &cert,
+                &crate::peer_control::ControlRequest::FetchCrossingPreset,
+            )
+            .await;
+            let _ = tx.send(OutboundControlReply::CrossingFetch {
+                fingerprint: fp,
+                outcome,
+            });
+        });
+    }
+
+    fn crossing_sync_snapshot(
+        &self,
+        handle: Option<ClientHandle>,
+    ) -> lan_mouse_ipc::CrossingSyncSnapshot {
+        let policy = self.config.crossing_sync();
+        let effective_shared = crate::design_sync::received_preset()
+            .and_then(|preset| serde_json::to_value(preset).ok());
+        let selected = handle.map(|h| {
+            let config_name = self
+                .client_manager
+                .get_state(h)
+                .map(|(c, _)| Self::peer_display_name(&c))
+                .unwrap_or_else(|| "Selected computer".into());
+            let Some((fp, name, _)) = self.resolve_paired_peer(h) else {
+                return lan_mouse_ipc::CrossingSyncPeerState {
+                    handle: h,
+                    name: config_name,
+                    fingerprint: String::new(),
+                    role: lan_mouse_ipc::CrossingSyncRole::None,
+                    approved: false,
+                    transfer: lan_mouse_ipc::CrossingTransferState::Unpaired,
+                    detail: Some("Pair with a code to share crossing animations.".into()),
+                };
+            };
+            let role = match policy.role_for(&fp) {
+                Some(crate::design_sync::PeerRole::Owner) => lan_mouse_ipc::CrossingSyncRole::Owner,
+                Some(crate::design_sync::PeerRole::Follower) => {
+                    lan_mouse_ipc::CrossingSyncRole::Follower
+                }
+                None => lan_mouse_ipc::CrossingSyncRole::None,
+            };
+            let approved = policy.is_approved_for(&fp);
+            let (transfer, detail) = if !approved {
+                (
+                    lan_mouse_ipc::CrossingTransferState::NeedsApproval,
+                    Some("Local approval is off for this paired device.".into()),
+                )
+            } else if let Some((state, msg)) = self.crossing_transfer.get(&fp) {
+                (*state, msg.clone())
+            } else if role == lan_mouse_ipc::CrossingSyncRole::Owner && effective_shared.is_some() {
+                (
+                    lan_mouse_ipc::CrossingTransferState::Synced,
+                    Some("Received Shared preset from pairing host.".into()),
+                )
+            } else {
+                (
+                    lan_mouse_ipc::CrossingTransferState::WaitingForOwner,
+                    Some(match role {
+                        lan_mouse_ipc::CrossingSyncRole::Follower => {
+                            "Approved locally; click Apply & Sync to push to this computer.".into()
+                        }
+                        lan_mouse_ipc::CrossingSyncRole::Owner => {
+                            "Approved locally; waiting for the pairing host to share.".into()
+                        }
+                        lan_mouse_ipc::CrossingSyncRole::None => String::new(),
+                    }),
+                )
+            };
+            lan_mouse_ipc::CrossingSyncPeerState {
+                handle: h,
+                name,
+                fingerprint: fp,
+                role,
+                approved,
+                transfer,
+                detail,
+            }
+        });
+        lan_mouse_ipc::CrossingSyncSnapshot {
+            selected,
+            effective_shared,
+        }
+    }
+
+    fn handle_inbound_control(&mut self, control: crate::peer_control::InboundControl) {
+        let crate::peer_control::InboundControl {
+            fingerprint,
+            request,
+            reply,
+        } = control;
+        let response = match request {
+            crate::peer_control::ControlRequest::SetLayout {
+                edge,
+                offset,
+                screen_size,
+            } => {
+                if !offset.is_finite() || !(-1.0..=1.0).contains(&offset) {
+                    crate::peer_control::ControlResponse::LayoutResult {
+                        ok: false,
+                        displaced: None,
+                        error: Some("Out-of-bounds offset.".into()),
+                    }
+                } else {
+                    match self.resolve_client_by_fingerprint(&fingerprint) {
+                        Ok(handle) => {
+                            let target_edge = edge.opposite();
+                            let target_offset = crate::display::mirror_offset(
+                                edge,
+                                offset,
+                                screen_size,
+                                self.local_display_size(),
+                            );
+                            match self.apply_local_layout(handle, target_edge, target_offset) {
+                                Ok(displaced) => {
+                                    crate::peer_control::ControlResponse::LayoutResult {
+                                        ok: true,
+                                        displaced,
+                                        error: None,
+                                    }
+                                }
+                                Err(err) => crate::peer_control::ControlResponse::LayoutResult {
+                                    ok: false,
+                                    displaced: None,
+                                    error: Some(err),
+                                },
+                            }
+                        }
+                        Err(err) => crate::peer_control::ControlResponse::LayoutResult {
+                            ok: false,
+                            displaced: None,
+                            error: Some(err),
+                        },
+                    }
+                }
+            }
+            crate::peer_control::ControlRequest::PushCrossingPreset { preset_toml } => {
+                match crate::design_sync::apply_received_preset(&fingerprint, &preset_toml) {
+                    Ok(()) => {
+                        self.crossing_transfer.insert(
+                            fingerprint,
+                            (
+                                lan_mouse_ipc::CrossingTransferState::Synced,
+                                Some("Synced from pairing host.".into()),
+                            ),
+                        );
+                        let snapshot = self.crossing_sync_snapshot(self.crossing_selected_handle);
+                        self.notify_frontend(FrontendEvent::CrossingSyncState(snapshot));
+                        crate::peer_control::ControlResponse::CrossingPushResult {
+                            ok: true,
+                            error: None,
+                        }
+                    }
+                    Err(err) => crate::peer_control::ControlResponse::CrossingPushResult {
+                        ok: false,
+                        error: Some(err),
+                    },
+                }
+            }
+            crate::peer_control::ControlRequest::FetchCrossingPreset => {
+                match crate::design_sync::export_preset_for_peer(&fingerprint) {
+                    Ok(preset_toml) => crate::peer_control::ControlResponse::CrossingFetchResult {
+                        ok: true,
+                        preset_toml: Some(preset_toml),
+                        error: None,
+                    },
+                    Err(err) => crate::peer_control::ControlResponse::CrossingFetchResult {
+                        ok: false,
+                        preset_toml: None,
+                        error: Some(err),
+                    },
+                }
+            }
+        };
+        let _ = reply.send(response);
+    }
+
+    fn handle_outbound_control_reply(&mut self, reply: OutboundControlReply) {
+        match reply {
+            OutboundControlReply::LayoutSync { handle, outcome } => {
+                self.notify_frontend(FrontendEvent::LayoutSync { handle, outcome });
+            }
+            OutboundControlReply::CrossingPush {
+                fingerprint,
+                outcome,
+            } => {
+                let entry = match outcome {
+                    crate::peer_control::SendOutcome::Response(
+                        crate::peer_control::ControlResponse::CrossingPushResult { ok: true, .. },
+                    ) => (
+                        lan_mouse_ipc::CrossingTransferState::Synced,
+                        Some("Preset pushed to connected peer.".into()),
+                    ),
+                    crate::peer_control::SendOutcome::Response(
+                        crate::peer_control::ControlResponse::CrossingPushResult {
+                            ok: false,
+                            error,
+                        },
+                    ) => (
+                        lan_mouse_ipc::CrossingTransferState::WaitingForOwner,
+                        Some(error.unwrap_or_else(|| {
+                            "Waiting for peer to enable Shared mode & approve this host.".into()
+                        })),
+                    ),
+                    crate::peer_control::SendOutcome::PeerOffline => (
+                        lan_mouse_ipc::CrossingTransferState::PeerOffline,
+                        Some("Peer is offline or unreachable.".into()),
+                    ),
+                    crate::peer_control::SendOutcome::PeerUnsupported
+                    | crate::peer_control::SendOutcome::Response(_) => (
+                        lan_mouse_ipc::CrossingTransferState::PeerUnsupported,
+                        Some("Peer is running an older build without control sync.".into()),
+                    ),
+                    crate::peer_control::SendOutcome::TimedOut => (
+                        lan_mouse_ipc::CrossingTransferState::PeerOffline,
+                        Some("Timed out waiting for peer confirmation.".into()),
+                    ),
+                };
+                self.crossing_transfer.insert(fingerprint, entry);
+                let snapshot = self.crossing_sync_snapshot(self.crossing_selected_handle);
+                self.notify_frontend(FrontendEvent::CrossingSyncState(snapshot));
+            }
+            OutboundControlReply::CrossingFetch {
+                fingerprint,
+                outcome,
+            } => {
+                let entry = match outcome {
+                    crate::peer_control::SendOutcome::Response(
+                        crate::peer_control::ControlResponse::CrossingFetchResult {
+                            ok: true,
+                            preset_toml: Some(toml),
+                            ..
+                        },
+                    ) => match crate::design_sync::apply_received_preset(&fingerprint, &toml) {
+                        Ok(()) => (
+                            lan_mouse_ipc::CrossingTransferState::Synced,
+                            Some("Received Shared preset from pairing host.".into()),
+                        ),
+                        Err(err) => (
+                            lan_mouse_ipc::CrossingTransferState::WaitingForOwner,
+                            Some(err),
+                        ),
+                    },
+                    crate::peer_control::SendOutcome::Response(
+                        crate::peer_control::ControlResponse::CrossingFetchResult {
+                            error, ..
+                        },
+                    ) => (
+                        lan_mouse_ipc::CrossingTransferState::WaitingForOwner,
+                        Some(error.unwrap_or_else(|| {
+                            "Waiting for the pairing host to approve sharing.".into()
+                        })),
+                    ),
+                    crate::peer_control::SendOutcome::PeerOffline => (
+                        lan_mouse_ipc::CrossingTransferState::PeerOffline,
+                        Some("Pairing host is offline or unreachable.".into()),
+                    ),
+                    crate::peer_control::SendOutcome::PeerUnsupported
+                    | crate::peer_control::SendOutcome::Response(_) => (
+                        lan_mouse_ipc::CrossingTransferState::PeerUnsupported,
+                        Some("Pairing host is running an older build without control sync.".into()),
+                    ),
+                    crate::peer_control::SendOutcome::TimedOut => (
+                        lan_mouse_ipc::CrossingTransferState::PeerOffline,
+                        Some("Timed out contacting pairing host.".into()),
+                    ),
+                };
+                self.crossing_transfer.insert(fingerprint, entry);
+                let snapshot = self.crossing_sync_snapshot(self.crossing_selected_handle);
+                self.notify_frontend(FrontendEvent::CrossingSyncState(snapshot));
+            }
+        }
     }
 
     fn reload_clipboard_settings(&self) {

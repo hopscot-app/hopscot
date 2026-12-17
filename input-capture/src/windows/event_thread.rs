@@ -591,6 +591,18 @@ fn update_display_regions(displays: &mut Vec<RECT>, generation: &mut i32) {
     }
 }
 
+pub(crate) fn primary_display_size() -> Option<(u32, u32)> {
+    unsafe {
+        let mut dev_mode: DEVMODEW = std::mem::zeroed();
+        dev_mode.dmSize = std::mem::size_of::<DEVMODEW>() as u16;
+        let ret = EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dev_mode);
+        if ret == FALSE || dev_mode.dmPelsWidth == 0 || dev_mode.dmPelsHeight == 0 {
+            return None;
+        }
+        Some((dev_mode.dmPelsWidth, dev_mode.dmPelsHeight))
+    }
+}
+
 fn enumerate_displays(display_rects: &mut Vec<RECT>) {
     display_rects.clear();
     unsafe {

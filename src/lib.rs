@@ -6,11 +6,13 @@ pub mod config;
 mod connect;
 mod crypto;
 mod design_sync;
+mod display;
 mod dns;
 mod emulation;
 pub mod emulation_test;
 mod file_transfer;
 mod listen;
+mod peer_control;
 pub mod service;
 
 mod pairing;

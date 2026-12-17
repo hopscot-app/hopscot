@@ -259,7 +259,17 @@ impl HopscotApp {
             if !view.local_selected
                 && let Some(peer) = view.devices.get(view.selected)
             {
+                if self.selected != peer.handle {
+                    self.crossing_sync_polled_for = None;
+                }
                 self.selected = peer.handle;
+            }
+            if self.connected
+                && self.capabilities.crossing_sync
+                && self.crossing_sync_polled_for != Some(self.selected)
+            {
+                self.crossing_sync_polled_for = Some(self.selected);
+                self.request(FrontendRequest::GetCrossingSyncState(self.selected));
             }
             if self.connected {
                 for peer in &view.devices {
@@ -319,15 +329,33 @@ impl HopscotApp {
                 let measured = crate::arrive::item(ui, since, 0, |ui| {
                     widgets::card(ui, p, |ui| {
                         ui.set_min_width(ui.available_width());
-                        if self.crossing_design.show(
+                        match self.crossing_design.show_with_sync(
                             ui,
                             p,
                             &mut self.effect_icons,
                             self.connected && self.release_bind.is_some(),
+                            self.crossing_sync.as_ref(),
                         ) {
-                            let value = serde_json::to_value(self.crossing_design.settings())
-                                .expect("bounded crossing settings");
-                            self.request(FrontendRequest::SaveCrossingSettings(value));
+                            crate::design::DesignAction::None => {}
+                            crate::design::DesignAction::SaveSettings => {
+                                let value = serde_json::to_value(self.crossing_design.settings())
+                                    .expect("bounded crossing settings");
+                                self.request(FrontendRequest::SaveCrossingSettings(value));
+                            }
+                            crate::design::DesignAction::SaveApproveAndSync => {
+                                let value = serde_json::to_value(self.crossing_design.settings())
+                                    .expect("bounded crossing settings");
+                                if self.capabilities.crossing_sync {
+                                    self.request(FrontendRequest::SaveCrossingSync {
+                                        value,
+                                        handle: self.selected,
+                                        approve: true,
+                                        sync_now: true,
+                                    });
+                                } else {
+                                    self.request(FrontendRequest::SaveCrossingSettings(value));
+                                }
+                            }
                         }
                     })
                 })
@@ -377,6 +405,14 @@ impl HopscotApp {
         local
     }
 
+    fn local_measured_screen_size(ctx: &egui::Context) -> Option<(u32, u32)> {
+        let size = ctx.input(|input| input.viewport().monitor_size)?;
+        let scale = ctx.pixels_per_point();
+        let w = (size.x * scale).round() as u32;
+        let h = (size.y * scale).round() as u32;
+        (w > 0 && h > 0).then_some((w, h))
+    }
+
     fn apply_live_layout(
         &mut self,
         handle: ClientHandle,
@@ -387,15 +423,91 @@ impl HopscotApp {
         if before == after {
             return;
         }
-        if before.edge != after.edge {
-            self.request(FrontendRequest::UpdatePosition(handle, after.edge));
-        }
-        if before.offset != after.offset {
-            self.request(FrontendRequest::UpdateOffset(handle, after.offset));
+        self.layout_sync.remove(&handle);
+        self.layout_sync_in_flight.insert(handle);
+        if self.capabilities.arrangement_sync {
+            self.request(FrontendRequest::UpdateLayout {
+                handle,
+                pos: after.edge,
+                offset: after.offset,
+                screen_size: Self::local_measured_screen_size(ctx),
+            });
+        } else {
+            if before.edge != after.edge {
+                self.request(FrontendRequest::UpdatePosition(handle, after.edge));
+            }
+            if before.offset != after.offset {
+                self.request(FrontendRequest::UpdateOffset(handle, after.offset));
+            }
         }
         self.arrangement_draft = Some((handle, before, after));
         self.arrangement_sent_at = Some(Instant::now());
         ctx.request_repaint_after(ACK_TIMEOUT);
+    }
+
+    pub(super) fn live_layout_sync_row(
+        &mut self,
+        ui: &mut Ui,
+        handle: ClientHandle,
+        p: Palette,
+    ) {
+        let in_flight = self.layout_sync_in_flight.contains(&handle);
+        let outcome = self.layout_sync.get(&handle).cloned();
+        let (text, can_retry) = if !self.capabilities.arrangement_sync {
+            ("Local daemon only (older build)", false)
+        } else if in_flight {
+            ("Syncing arrangement with peer…", false)
+        } else {
+            match &outcome {
+                Some(lan_mouse_ipc::LayoutSyncOutcome::Synced { displaced: None }) => {
+                    ("Arrangement synced with peer", true)
+                }
+                Some(lan_mouse_ipc::LayoutSyncOutcome::Synced {
+                    displaced: Some(_),
+                }) => ("Arrangement synced (displaced colliding peer)", true),
+                Some(lan_mouse_ipc::LayoutSyncOutcome::PeerOffline) => {
+                    ("Peer offline — saved locally only", true)
+                }
+                Some(lan_mouse_ipc::LayoutSyncOutcome::TimedOut) => {
+                    ("Sync timed out — saved locally only", true)
+                }
+                Some(lan_mouse_ipc::LayoutSyncOutcome::PeerUnsupported) => {
+                    ("Peer lacks layout sync — saved locally only", true)
+                }
+                Some(lan_mouse_ipc::LayoutSyncOutcome::Rejected(err))
+                | Some(lan_mouse_ipc::LayoutSyncOutcome::DiskError(err)) => {
+                    (err.as_str(), true)
+                }
+                Some(lan_mouse_ipc::LayoutSyncOutcome::NotPaired) => {
+                    ("Pair with a code to mirror arrangement", false)
+                }
+                None => ("Saved locally", true),
+            }
+        };
+
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(text)
+                    .font(theme::regular(11.5))
+                    .color(p.text_dim()),
+            );
+            if can_retry && self.connected {
+                let button_label = match outcome {
+                    Some(lan_mouse_ipc::LayoutSyncOutcome::Synced { .. }) | None => "Sync",
+                    _ => "Retry sync",
+                };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if widgets::chip(ui, button_label, false, p).clicked() {
+                        let screen_size = Self::local_measured_screen_size(ui.ctx());
+                        self.layout_sync_in_flight.insert(handle);
+                        self.request(FrontendRequest::SyncLayout {
+                            handle,
+                            screen_size,
+                        });
+                    }
+                });
+            }
+        });
     }
 
     fn submit_device_save(&mut self, peer: &Device, ctx: &egui::Context) {

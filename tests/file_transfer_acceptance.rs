@@ -427,6 +427,8 @@ async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification
             clipboard_trust: true,
             file_transfer: true,
             input_settings: true,
+            arrangement_sync: true,
+            crossing_sync: true,
         }
     );
 
@@ -881,4 +883,125 @@ async fn collision_empty_dir_symlink_and_unpaired_rejections() {
         .wait_for_transfer_update(|_, list| list.iter().all(|t| t.state != TransferState::Incoming))
         .await;
     assert!(bob_list.iter().all(|t| t.state != TransferState::Incoming));
+}
+
+#[tokio::test]
+async fn bidirectional_arrangement_and_shared_crossing_sync() {
+    use lan_mouse_ipc::Position;
+
+    let alice = DaemonProcess::start().await;
+    let bob = DaemonProcess::start().await;
+    let mut alice_ipc = alice.connect_ipc().await;
+    let mut bob_ipc = bob.connect_ipc().await;
+
+    let (_, _, _) = alice_ipc.drain_initial_sync().await;
+    let (_, _, _) = bob_ipc.drain_initial_sync().await;
+
+    pair_daemons(&alice, &mut alice_ipc, &bob, &mut bob_ipc).await;
+
+    // pair_daemons: bob hosts (Owner, Right for alice on bob), alice joins (Follower, Left for bob on alice)
+    alice_ipc.send(FrontendRequest::Enumerate()).await;
+    let (bob_handle, bob_initial) = loop {
+        if let FrontendEvent::Enumerate(peers) = alice_ipc.next_event().await {
+            let (h, cfg, _) = peers.into_iter().next().expect("paired peer");
+            break (h, cfg);
+        }
+    };
+    assert_eq!(bob_initial.pos, Position::Left);
+
+    bob_ipc.send(FrontendRequest::Enumerate()).await;
+    let (alice_handle, alice_initial) = loop {
+        if let FrontendEvent::Enumerate(peers) = bob_ipc.next_event().await {
+            let (h, cfg, _) = peers.into_iter().next().expect("paired peer");
+            break (h, cfg);
+        }
+    };
+    assert_eq!(alice_initial.pos, Position::Right);
+
+    // Move Bob to Alice's Top edge with offset +0.5 -> Bob mirrors Alice to Bottom with scaled offset
+    alice_ipc
+        .send(FrontendRequest::UpdateLayout {
+            handle: bob_handle,
+            pos: Position::Top,
+            offset: 0.5,
+            screen_size: Some((1920, 1080)),
+        })
+        .await;
+    let sync_outcome = loop {
+        if let FrontendEvent::LayoutSync { handle, outcome } = alice_ipc.next_event().await {
+            if handle == bob_handle {
+                break outcome;
+            }
+        }
+    };
+    assert_eq!(
+        sync_outcome,
+        lan_mouse_ipc::LayoutSyncOutcome::Synced { displaced: None }
+    );
+    bob_ipc.send(FrontendRequest::Enumerate()).await;
+    let alice_after = loop {
+        if let FrontendEvent::Enumerate(peers) = bob_ipc.next_event().await {
+            break peers.into_iter().find(|(h, _, _)| *h == alice_handle).unwrap().1;
+        }
+    };
+    assert_eq!(alice_after.pos, Position::Bottom);
+    assert!(alice_after.offset < -0.1);
+
+    // Shared crossing approval on both sides, then Bob (pairing owner) pushes to Alice immediately
+    let mut settings = input_emulation::CrossingSettings::default();
+    settings.mode = input_emulation::CrossingMode::Shared;
+    settings.shared.style = input_emulation::CrossingStyle::Beam;
+    let shared_json = serde_json::to_value(settings).unwrap();
+
+    alice_ipc
+        .send(FrontendRequest::SaveCrossingSync {
+            value: serde_json::to_value(input_emulation::CrossingSettings {
+                mode: input_emulation::CrossingMode::Shared,
+                ..Default::default()
+            })
+            .unwrap(),
+            handle: Some(bob_handle),
+            approve: true,
+            sync_now: false,
+        })
+        .await;
+    loop {
+        if let FrontendEvent::CrossingSyncState(snap) = alice_ipc.next_event().await {
+            if snap.selected.as_ref().is_some_and(|p| p.approved) {
+                break;
+            }
+        }
+    }
+
+    bob_ipc
+        .send(FrontendRequest::SaveCrossingSync {
+            value: shared_json,
+            handle: Some(alice_handle),
+            approve: true,
+            sync_now: true,
+        })
+        .await;
+    loop {
+        if let FrontendEvent::CrossingSyncState(snap) = bob_ipc.next_event().await {
+            if snap.selected.as_ref().is_some_and(|p| {
+                p.transfer == lan_mouse_ipc::CrossingTransferState::Synced
+            }) {
+                break;
+            }
+        }
+    }
+
+    alice_ipc
+        .send(FrontendRequest::GetCrossingSyncState(Some(bob_handle)))
+        .await;
+    let alice_snap = loop {
+        if let FrontendEvent::CrossingSyncState(snap) = alice_ipc.next_event().await {
+            if snap.effective_shared.is_some() {
+                break snap;
+            }
+        }
+    };
+    let received: input_emulation::CrossingPreset =
+        serde_json::from_value(alice_snap.effective_shared.unwrap()).unwrap();
+    assert_eq!(received.style, input_emulation::CrossingStyle::Beam);
 }

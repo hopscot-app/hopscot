@@ -496,10 +496,16 @@ mod tests {
                 let address = port_probe.local_addr().unwrap();
                 drop(port_probe);
                 let (receiver, _, mut control) = desktop_fixture(&bfp, &afp, address);
-                let mut listener =
-                    LanMouseListener::new(address.port(), b, receiver.0.keys.clone(), receiver)
-                        .await
-                        .unwrap();
+                let (control_tx, _control_rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut listener = LanMouseListener::new(
+                    address.port(),
+                    b,
+                    receiver.0.keys.clone(),
+                    receiver,
+                    control_tx,
+                )
+                .await
+                .unwrap();
                 let keys = Arc::new(RwLock::new(HashMap::from([(bfp, "peer".into())])));
                 let (normal, _) = crate::connect::connect(address, a.clone(), keys.clone())
                     .await

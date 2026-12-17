@@ -35,6 +35,18 @@ mod dummy;
 
 pub type CaptureHandle = u64;
 
+/// Best-effort native query of the primary display pixel dimensions `(width, height)`.
+pub fn primary_display_size() -> Option<(u32, u32)> {
+    #[cfg(windows)]
+    {
+        windows::primary_display_size()
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum CaptureEvent {
     /// capture on this capture handle is now active

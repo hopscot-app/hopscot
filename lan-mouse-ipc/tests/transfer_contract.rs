@@ -169,6 +169,8 @@ fn frontend_capabilities_defaults_and_round_trip() {
         clipboard_trust: true,
         file_transfer: true,
         input_settings: true,
+        arrangement_sync: true,
+        crossing_sync: true,
     };
     let json = serde_json::to_string(&FrontendEvent::Capabilities(full_caps)).unwrap();
     let decoded: FrontendEvent = serde_json::from_str(&json).unwrap();

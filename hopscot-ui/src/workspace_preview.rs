@@ -780,7 +780,10 @@ impl Preview {
                     p,
                 );
             });
-            if let (Some(app), Some(handle)) = (live, device.handle) {
+            if let Some(app) = live.as_deref_mut()
+                && let Some(handle) = device.handle
+            {
+                app.live_layout_sync_row(ui, handle, p);
                 app.live_clipboard_row(ui, &mut self.icons, handle, p);
             } else {
                 sharing_row(

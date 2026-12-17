@@ -18,6 +18,7 @@ use input_emulation::{
     ApertureSettings, CrossingMode, CrossingPreset, CrossingPreview, CrossingSettings,
     CrossingStyle, Edge, EdgeLightSettings,
 };
+use lan_mouse_ipc::{CrossingSyncRole, CrossingSyncSnapshot, CrossingTransferState};
 
 const EFFECTS: [(CrossingStyle, &str, IconKind); 19] = [
     (CrossingStyle::Off, "Off", effect_icon!("disabled/off")),
@@ -97,11 +98,19 @@ struct Trigger {
     forward: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DesignAction {
+    None,
+    SaveSettings,
+    SaveApproveAndSync,
+}
+
 pub(crate) struct Design {
     individual: bool,
     profiles: [CrossingPreset; 2],
     last_enabled_styles: [CrossingStyle; 2],
     applied: Option<CrossingSettings>,
+    received_shared: Option<CrossingPreset>,
     saving: bool,
     play: Option<Trigger>,
     near_seam: bool,
@@ -119,6 +128,7 @@ impl Default for Design {
             profiles: [CrossingPreset::default(), CrossingPreset::default()],
             last_enabled_styles: [CrossingStyle::default(); 2],
             applied: None,
+            received_shared: None,
             saving: false,
             play: None,
             near_seam: false,
@@ -166,29 +176,56 @@ impl Design {
         }
     }
 
-    pub(crate) fn show(
+    pub(crate) fn set_received_shared(&mut self, received: Option<CrossingPreset>) {
+        self.received_shared = received;
+    }
+
+    fn effective_preview_preset(&self, sync: Option<&CrossingSyncSnapshot>) -> (CrossingPreset, bool) {
+        if !self.individual
+            && let Some(peer) = sync.and_then(|s| s.selected.as_ref())
+            && peer.role == CrossingSyncRole::Owner
+            && let Some(received) = self.received_shared
+        {
+            return (received, true);
+        }
+        (self.profiles[usize::from(self.individual)], false)
+    }
+
+    pub(crate) fn show_with_sync(
         &mut self,
         ui: &mut Ui,
         palette: Palette,
         icons: &mut IconCache,
         service_ready: bool,
-    ) -> bool {
+        sync: Option<&CrossingSyncSnapshot>,
+    ) -> DesignAction {
+        let (preview_preset, following_host) = self.effective_preview_preset(sync);
         if ui.available_width() >= 720.0 {
             ui.columns(2, |columns| {
-                let editor = self.editor(&mut columns[0], palette, icons, service_ready);
+                let editor = self.editor(&mut columns[0], palette, icons, service_ready, sync);
                 self.preview_canvas(
                     &mut columns[1],
                     palette,
                     icons,
                     editor.response.rect.height(),
                     editor.inner.1,
+                    preview_preset,
+                    following_host,
                 );
                 editor.inner.0
             })
         } else {
-            let editor = self.editor(ui, palette, icons, service_ready);
+            let editor = self.editor(ui, palette, icons, service_ready, sync);
             ui.add_space(16.0);
-            self.preview_canvas(ui, palette, icons, 290.0, editor.inner.1);
+            self.preview_canvas(
+                ui,
+                palette,
+                icons,
+                290.0,
+                editor.inner.1,
+                preview_preset,
+                following_host,
+            );
             editor.inner.0
         }
     }
@@ -199,7 +236,8 @@ impl Design {
         palette: Palette,
         icons: &mut IconCache,
         service_ready: bool,
-    ) -> egui::InnerResponse<(bool, bool)> {
+        sync: Option<&CrossingSyncSnapshot>,
+    ) -> egui::InnerResponse<(DesignAction, bool)> {
         ui.vertical(|ui| {
             ui.allocate_ui_with_layout(
                 vec2(ui.available_width(), HEADER_HEIGHT),
@@ -241,146 +279,214 @@ impl Design {
             if let Some(mode) = mode {
                 self.individual = mode == 1;
             }
-            ui.label(
-                RichText::new(if self.individual {
-                    "Applies only to this computer."
-                } else {
-                    "Uses the pairing initiator’s preset after both computers approve sharing."
-                })
-                .font(theme::regular(12.0))
-                .color(palette.text_dim()),
-            );
+            let selected_sync = sync.and_then(|s| s.selected.as_ref());
+            let follower_read_only = !self.individual
+                && selected_sync.is_some_and(|peer| peer.role == CrossingSyncRole::Owner);
+            if self.individual {
+                ui.label(
+                    RichText::new("Applies only to this computer.")
+                        .font(theme::regular(12.0))
+                        .color(palette.text_dim()),
+                );
+            } else {
+                let (role_text, status_text) = match selected_sync {
+                    Some(peer) => {
+                        let role = match peer.role {
+                            CrossingSyncRole::Owner => {
+                                format!("Pairing host: {} (controls Shared preset)", peer.name)
+                            }
+                            CrossingSyncRole::Follower => {
+                                format!("Connected device: {} (receives your preset)", peer.name)
+                            }
+                            CrossingSyncRole::None => {
+                                format!("{}: pair with a code to share presets", peer.name)
+                            }
+                        };
+                        let status = match peer.transfer {
+                            CrossingTransferState::Off => "Shared sync off",
+                            CrossingTransferState::NeedsApproval => {
+                                "Not approved locally — click Approve & Sync"
+                            }
+                            CrossingTransferState::WaitingForOwner => {
+                                if peer.role == CrossingSyncRole::Follower {
+                                    "Approved locally · click Apply & Sync to send"
+                                } else {
+                                    "Approved locally · waiting for pairing host"
+                                }
+                            }
+                            CrossingTransferState::Synced => "Synced with paired device",
+                            CrossingTransferState::PeerOffline => {
+                                "Approved locally · peer offline"
+                            }
+                            CrossingTransferState::PeerUnsupported => {
+                                "Approved locally · peer build lacks control sync"
+                            }
+                            CrossingTransferState::Unpaired => {
+                                "Pair this computer with a code to share effects"
+                            }
+                        };
+                        (role, status)
+                    }
+                    None => (
+                        "Uses the pairing host’s preset after both computers approve sharing."
+                            .into(),
+                        "Select a paired computer above to approve or sync.",
+                    ),
+                };
+                ui.label(
+                    RichText::new(role_text)
+                        .font(theme::regular(12.0))
+                        .color(palette.text_dim()),
+                );
+                ui.label(
+                    RichText::new(status_text)
+                        .font(theme::semibold(11.5))
+                        .color(palette.text()),
+                );
+            }
             ui.add_space(10.0);
 
             let profile_index = usize::from(self.individual);
-            let profile = &mut self.profiles[profile_index];
+            let mut follower_display = self
+                .received_shared
+                .filter(|_| follower_read_only)
+                .unwrap_or(self.profiles[profile_index]);
+            let profile = if follower_read_only {
+                &mut follower_display
+            } else {
+                &mut self.profiles[profile_index]
+            };
             let mut trigger_preview = mode.is_some();
-            ui.horizontal(|ui| {
-                let idx = EFFECTS
-                    .iter()
-                    .position(|(style, _, _)| *style == profile.style)
-                    .unwrap_or(0);
-                if ui
-                    .add_enabled_ui(idx > 0, |ui| {
-                        icons.icon_button(
-                            ui,
-                            "Previous preset",
-                            effect_icon!("actions-modes/previous"),
-                            39.0,
-                            palette,
-                        )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    profile.style = EFFECTS[idx - 1].0;
-                    trigger_preview = true;
-                }
-
-                let (_, name, icon) = EFFECTS
-                    .iter()
-                    .find(|effect| effect.0 == profile.style)
-                    .copied()
-                    .unwrap_or(EFFECTS[0]);
-                let picker_width = (ui.available_width() - 49.0).clamp(150.0, 244.0);
-                let trigger = ui
-                    .allocate_ui(vec2(picker_width, 39.0), |ui| {
-                        picker_row(ui, name, Some((icons, icon)), false, true, palette)
-                    })
-                    .inner;
-                choice_popup(&trigger, palette).show(|ui| {
-                    ui.set_width(trigger.rect.width() - 12.0);
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    egui::ScrollArea::vertical()
-                        .max_height(300.0)
-                        .show(ui, |ui| {
-                            for &(style, name, icon) in &EFFECTS {
-                                if picker_row(
-                                    ui,
-                                    name,
-                                    Some((icons, icon)),
-                                    style == profile.style,
-                                    false,
-                                    palette,
-                                )
-                                .clicked()
-                                {
-                                    trigger_preview |= profile.style != style;
-                                    profile.style = style;
-                                    ui.close();
-                                }
-                            }
-                        });
-                });
-                if ui
-                    .add_enabled_ui(idx + 1 < EFFECTS.len(), |ui| {
-                        icons.icon_button(
-                            ui,
-                            "Next preset",
-                            effect_icon!("actions-modes/next"),
-                            39.0,
-                            palette,
-                        )
-                    })
-                    .inner
-                    .clicked()
-                {
-                    profile.style = EFFECTS[idx + 1].0;
-                    trigger_preview = true;
-                }
-            });
-
-            ui.add_space(8.0);
-            let enabled = profile.style != CrossingStyle::Off;
-            if enabled {
-                self.last_enabled_styles[profile_index] = profile.style;
-            }
-            ui.add_enabled_ui(enabled, |ui| {
-                let (appearance, size, outline, size_label, outline_label) =
-                    effect_fields_mut(profile, self.last_enabled_styles[profile_index]);
+            ui.add_enabled_ui(!follower_read_only, |ui| {
                 ui.horizontal(|ui| {
-                    field_label(ui, "Color", effect_icon!("controls/color"), icons, palette);
-                    trigger_preview |= color_picker::show(ui, &mut appearance.color, palette);
+                    let idx = EFFECTS
+                        .iter()
+                        .position(|(style, _, _)| *style == profile.style)
+                        .unwrap_or(0);
+                    if ui
+                        .add_enabled_ui(idx > 0, |ui| {
+                            icons.icon_button(
+                                ui,
+                                "Previous preset",
+                                effect_icon!("actions-modes/previous"),
+                                39.0,
+                                palette,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        profile.style = EFFECTS[idx - 1].0;
+                        trigger_preview = true;
+                    }
+
+                    let (_, name, icon) = EFFECTS
+                        .iter()
+                        .find(|effect| effect.0 == profile.style)
+                        .copied()
+                        .unwrap_or(EFFECTS[0]);
+                    let picker_width = (ui.available_width() - 49.0).clamp(150.0, 244.0);
+                    let trigger = ui
+                        .allocate_ui(vec2(picker_width, 39.0), |ui| {
+                            picker_row(ui, name, Some((icons, icon)), false, true, palette)
+                        })
+                        .inner;
+                    choice_popup(&trigger, palette).show(|ui| {
+                        ui.set_width(trigger.rect.width() - 12.0);
+                        ui.spacing_mut().item_spacing.y = 3.0;
+                        egui::ScrollArea::vertical()
+                            .max_height(300.0)
+                            .show(ui, |ui| {
+                                for &(style, name, icon) in &EFFECTS {
+                                    if picker_row(
+                                        ui,
+                                        name,
+                                        Some((icons, icon)),
+                                        style == profile.style,
+                                        false,
+                                        palette,
+                                    )
+                                    .clicked()
+                                    {
+                                        trigger_preview |= profile.style != style;
+                                        profile.style = style;
+                                        ui.close();
+                                    }
+                                }
+                            });
+                    });
+                    if ui
+                        .add_enabled_ui(idx + 1 < EFFECTS.len(), |ui| {
+                            icons.icon_button(
+                                ui,
+                                "Next preset",
+                                effect_icon!("actions-modes/next"),
+                                39.0,
+                                palette,
+                            )
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        profile.style = EFFECTS[idx + 1].0;
+                        trigger_preview = true;
+                    }
                 });
-                let edge_light = size_label == "Width";
-                let (size_icon, outline_icon, max_size) = if edge_light {
-                    (
-                        effect_icon!("controls/width"),
-                        effect_icon!("controls/falloff"),
-                        2.0,
-                    )
-                } else {
-                    (
-                        effect_icon!("controls/size"),
-                        effect_icon!("controls/outline"),
-                        1.5,
-                    )
-                };
-                for (value, range, label, icon) in [
-                    (
-                        &mut appearance.brightness,
-                        0.0..=1.0,
-                        "Brightness",
-                        effect_icon!("controls/brightness"),
-                    ),
-                    (
-                        &mut appearance.duration,
-                        0.5..=2.0,
-                        "Duration ×",
-                        effect_icon!("controls/duration"),
-                    ),
-                    (size, 0.5..=max_size, size_label, size_icon),
-                    (outline, 0.5..=2.0, outline_label, outline_icon),
-                ] {
-                    trigger_preview |= effect_slider(ui, label, icon, icons, value, range, palette);
+
+                ui.add_space(8.0);
+                let enabled = profile.style != CrossingStyle::Off;
+                if enabled {
+                    self.last_enabled_styles[profile_index] = profile.style;
                 }
+                ui.add_enabled_ui(enabled, |ui| {
+                    let (appearance, size, outline, size_label, outline_label) =
+                        effect_fields_mut(profile, self.last_enabled_styles[profile_index]);
+                    ui.horizontal(|ui| {
+                        field_label(ui, "Color", effect_icon!("controls/color"), icons, palette);
+                        trigger_preview |= color_picker::show(ui, &mut appearance.color, palette);
+                    });
+                    let edge_light = size_label == "Width";
+                    let (size_icon, outline_icon, max_size) = if edge_light {
+                        (
+                            effect_icon!("controls/width"),
+                            effect_icon!("controls/falloff"),
+                            2.0,
+                        )
+                    } else {
+                        (
+                            effect_icon!("controls/size"),
+                            effect_icon!("controls/outline"),
+                            1.5,
+                        )
+                    };
+                    for (value, range, label, icon) in [
+                        (
+                            &mut appearance.brightness,
+                            0.0..=1.0,
+                            "Brightness",
+                            effect_icon!("controls/brightness"),
+                        ),
+                        (
+                            &mut appearance.duration,
+                            0.5..=2.0,
+                            "Duration ×",
+                            effect_icon!("controls/duration"),
+                        ),
+                        (size, 0.5..=max_size, size_label, size_icon),
+                        (outline, 0.5..=2.0, outline_label, outline_icon),
+                    ] {
+                        trigger_preview |=
+                            effect_slider(ui, label, icon, icons, value, range, palette);
+                    }
+                });
             });
             ui.add_space(10.0);
-            let apply = ui
+            let action = ui
                 .horizontal_wrapped(|ui| {
-                    let profile = &mut self.profiles[usize::from(self.individual)];
+                    let reset_enabled = !follower_read_only
+                        && self.profiles[profile_index].style != CrossingStyle::Off;
                     if ui
-                        .add_enabled_ui(enabled, |ui| {
+                        .add_enabled_ui(reset_enabled, |ui| {
                             icons.pill_svg(
                                 ui,
                                 "Reset effect",
@@ -392,6 +498,7 @@ impl Design {
                         .inner
                         .clicked()
                     {
+                        let profile = &mut self.profiles[profile_index];
                         let (appearance, size, outline, _, _) =
                             effect_fields_mut(profile, profile.style);
                         *appearance = Default::default();
@@ -399,32 +506,58 @@ impl Design {
                         *outline = 1.0;
                         trigger_preview = true;
                     }
-                    let can_apply =
-                        service_ready && !self.saving && self.applied != Some(self.settings());
+
+                    let needs_sync_action = !self.individual
+                        && selected_sync.is_some_and(|peer| {
+                            peer.role != CrossingSyncRole::None
+                                && (!peer.approved || peer.transfer != CrossingTransferState::Synced)
+                        });
+                    let dirty = self.applied != Some(self.settings());
+                    let can_apply = service_ready && !self.saving && (dirty || needs_sync_action);
+                    let apply_label = if self.saving {
+                        "Applying…"
+                    } else if !self.individual {
+                        if selected_sync.is_some_and(|peer| {
+                            peer.role != CrossingSyncRole::None && !peer.approved
+                        }) {
+                            "Approve & Sync"
+                        } else {
+                            "Apply & Sync"
+                        }
+                    } else {
+                        "Apply"
+                    };
                     let apply = ui
                         .add_enabled_ui(can_apply, |ui| {
                             icons.pill_svg(
                                 ui,
-                                if self.saving { "Applying…" } else { "Apply" },
+                                apply_label,
                                 effect_icon!("actions-modes/apply"),
                                 true,
                                 palette,
                             )
                         })
                         .inner;
-                    if !service_ready {
+                    let clicked = if !service_ready {
                         apply
                             .on_disabled_hover_text("A compatible Hopscot service is required.")
                             .clicked()
                     } else {
                         apply.clicked()
+                    };
+                    if clicked {
+                        self.saving = true;
+                        if self.individual {
+                            DesignAction::SaveSettings
+                        } else {
+                            DesignAction::SaveApproveAndSync
+                        }
+                    } else {
+                        DesignAction::None
                     }
                 })
                 .inner;
-            if apply {
-                self.saving = true;
-            }
-            (apply, trigger_preview)
+            (action, trigger_preview)
         })
     }
 
@@ -435,16 +568,22 @@ impl Design {
         icons: &mut IconCache,
         height: f32,
         mut trigger_preview: bool,
+        preview_preset: CrossingPreset,
+        following_host: bool,
     ) {
-        let enabled = self.profiles[usize::from(self.individual)].style != CrossingStyle::Off;
+        let enabled = preview_preset.style != CrossingStyle::Off;
         ui.allocate_ui_with_layout(
             vec2(ui.available_width(), HEADER_HEIGHT),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.label(
-                    RichText::new("Preview")
-                        .font(theme::bold(17.0))
-                        .color(palette.text()),
+                    RichText::new(if following_host {
+                        "Preview (received Shared preset)"
+                    } else {
+                        "Preview"
+                    })
+                    .font(theme::bold(17.0))
+                    .color(palette.text()),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_enabled_ui(enabled, |ui| {
@@ -603,7 +742,7 @@ impl Design {
 
         if let Some(trigger) = self.play {
             let elapsed = trigger.started.elapsed().as_secs_f32();
-            let preset = self.profiles[usize::from(self.individual)];
+            let preset = preview_preset;
             let reduced_motion = theme::reduced_motion(ui.ctx());
             let mut active = false;
             for (index, pane) in panes.into_iter().enumerate() {

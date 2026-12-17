@@ -12,6 +12,10 @@ use super::{Capture, CaptureError, CaptureEvent, Position};
 mod display_util;
 mod event_thread;
 
+pub(crate) fn primary_display_size() -> Option<(u32, u32)> {
+    event_thread::primary_display_size()
+}
+
 pub struct WindowsInputCapture {
     event_rx: Receiver<(Position, CaptureEvent)>,
     event_thread: EventThread,

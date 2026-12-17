@@ -301,6 +301,52 @@ pub struct TransferReceiverState {
     pub directory: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LayoutSyncOutcome {
+    Synced { displaced: Option<String> },
+    PeerOffline,
+    PeerUnsupported,
+    TimedOut,
+    Rejected(String),
+    DiskError(String),
+    NotPaired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrossingSyncRole {
+    None,
+    Owner,
+    Follower,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CrossingTransferState {
+    Off,
+    NeedsApproval,
+    WaitingForOwner,
+    Synced,
+    PeerOffline,
+    PeerUnsupported,
+    Unpaired,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossingSyncPeerState {
+    pub handle: ClientHandle,
+    pub name: String,
+    pub fingerprint: String,
+    pub role: CrossingSyncRole,
+    pub approved: bool,
+    pub transfer: CrossingTransferState,
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrossingSyncSnapshot {
+    pub selected: Option<CrossingSyncPeerState>,
+    pub effective_shared: Option<serde_json::Value>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FrontendEvent {
     ClipboardStatus(Result<ClipboardStatus, String>),
@@ -317,6 +363,11 @@ pub enum FrontendEvent {
         crossing_effects: serde_json::Value,
     },
     CrossingSettingsSaved(Result<serde_json::Value, String>),
+    CrossingSyncState(CrossingSyncSnapshot),
+    LayoutSync {
+        handle: ClientHandle,
+        outcome: LayoutSyncOutcome,
+    },
     ManualPeerAdded(Result<(ClientHandle, ClientConfig, ClientState), String>),
     /// a client was created
     Created(ClientHandle, ClientConfig, ClientState),
@@ -386,6 +437,8 @@ pub struct FrontendCapabilities {
     pub clipboard_trust: bool,
     pub file_transfer: bool,
     pub input_settings: bool,
+    pub arrangement_sync: bool,
+    pub crossing_sync: bool,
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
@@ -398,6 +451,23 @@ pub enum FrontendRequest {
     GetCapabilities,
     GetInputSettings,
     SaveCrossingSettings(serde_json::Value),
+    GetCrossingSyncState(Option<ClientHandle>),
+    SaveCrossingSync {
+        value: serde_json::Value,
+        handle: Option<ClientHandle>,
+        approve: bool,
+        sync_now: bool,
+    },
+    UpdateLayout {
+        handle: ClientHandle,
+        pos: Position,
+        offset: f32,
+        screen_size: Option<(u32, u32)>,
+    },
+    SyncLayout {
+        handle: ClientHandle,
+        screen_size: Option<(u32, u32)>,
+    },
     AddManualPeer {
         host: String,
         port: u16,

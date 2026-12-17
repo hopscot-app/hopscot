@@ -94,6 +94,8 @@ struct HopscotApp {
     arrangement_draft: Option<(ClientHandle, arrangement::Placement, arrangement::Placement)>,
     crossing: Option<arrangement::Crossing>,
     arrangement_sent_at: Option<std::time::Instant>,
+    layout_sync: BTreeMap<ClientHandle, lan_mouse_ipc::LayoutSyncOutcome>,
+    layout_sync_in_flight: BTreeSet<ClientHandle>,
     message: Option<String>,
     toast_shown: Option<(String, Instant)>,
     capture_enabled: bool,
@@ -122,6 +124,8 @@ struct HopscotApp {
     authorization_name: String,
     light_theme: bool,
     crossing_design: design::Design,
+    crossing_sync: Option<lan_mouse_ipc::CrossingSyncSnapshot>,
+    crossing_sync_polled_for: Option<Option<ClientHandle>>,
     effect_icons: workspace_preview::icons::IconCache,
     clipboard: clipboard_fixture::ClipboardControls,
     clipboard_status: Option<clipboard_fixture::ClipboardState>,
@@ -183,6 +187,8 @@ impl HopscotApp {
             arrangement_draft: None,
             crossing: None,
             arrangement_sent_at: None,
+            layout_sync: BTreeMap::new(),
+            layout_sync_in_flight: BTreeSet::new(),
             message: None,
             toast_shown: None,
             capture_enabled: false,
@@ -211,6 +217,8 @@ impl HopscotApp {
             authorization_name: "Computer".into(),
             light_theme,
             crossing_design: design::Design::default(),
+            crossing_sync: None,
+            crossing_sync_polled_for: None,
             effect_icons: Default::default(),
             clipboard: clipboard_fixture::ClipboardControls::default(),
             clipboard_status: None,
@@ -362,6 +370,30 @@ impl HopscotApp {
                 if capabilities.input_settings {
                     self.request(FrontendRequest::GetInputSettings);
                 }
+                if capabilities.crossing_sync {
+                    self.crossing_sync_polled_for = Some(self.selected);
+                    self.request(FrontendRequest::GetCrossingSyncState(self.selected));
+                }
+            }
+            FrontendEvent::CrossingSyncState(snapshot) => {
+                let received = snapshot
+                    .effective_shared
+                    .as_ref()
+                    .and_then(|v| serde_json::from_value(v.clone()).ok());
+                self.crossing_design.set_received_shared(received);
+                self.crossing_sync = Some(snapshot);
+            }
+            FrontendEvent::LayoutSync { handle, outcome } => {
+                self.layout_sync_in_flight.remove(&handle);
+                if let lan_mouse_ipc::LayoutSyncOutcome::Synced {
+                    displaced: Some(other),
+                } = &outcome
+                {
+                    self.message = Some(format!(
+                        "Arrangement synced with peer (paused {other} on occupied edge)."
+                    ));
+                }
+                self.layout_sync.insert(handle, outcome);
             }
             FrontendEvent::InputSettings {
                 release_bind,
@@ -552,6 +584,9 @@ impl HopscotApp {
     }
 
     fn select_device(&mut self, handle: ClientHandle) {
+        if self.selected != Some(handle) {
+            self.crossing_sync_polled_for = None;
+        }
         self.selected = Some(handle);
     }
 

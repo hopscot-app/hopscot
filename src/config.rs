@@ -498,6 +498,22 @@ impl Config {
         Ok(())
     }
 
+    pub(crate) fn save_crossing_state(
+        &mut self,
+        settings: input_emulation::CrossingSettings,
+        policy: crate::design_sync::Policy,
+    ) -> Result<(), io::Error> {
+        let previous = self.config_toml.clone();
+        let toml = self.config_toml.get_or_insert_with(Default::default);
+        toml.crossing_effects = Some(settings);
+        toml.crossing_effect_sync = Some(policy);
+        if let Err(error) = self.write_back() {
+            self.config_toml = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn crossing_sync(&self) -> crate::design_sync::Policy {
         self.config_toml
             .as_ref()
