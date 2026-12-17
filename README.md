@@ -46,6 +46,10 @@ curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/dev/scripts/inst
 
 Open **Hopscot** from your app menu. To uninstall, run the same script with `--uninstall`. It closes Hopscot, stops its daemon, and preserves your pairing and preferences.
 
+## Code signing policy
+
+See the [Windows code signing policy](docs/CODE_SIGNING.md) for approval status, signing scope, and how release installers are verified.
+
 ## Building from Source
 
 ### Linux (KDE Plasma Wayland)

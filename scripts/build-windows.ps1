@@ -29,6 +29,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'NSIS could not build the setup executable.' }
     $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  Hopscot-Setup-x86_64.exe" | Set-Content -Encoding ascii "$installer.sha256"
+    if ($env:GITHUB_OUTPUT) {
+        "version=$version" >> $env:GITHUB_OUTPUT
+    }
     Write-Host "Built $installer."
 } finally {
     Pop-Location
