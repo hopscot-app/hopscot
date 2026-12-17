@@ -6,7 +6,7 @@ Cross-platform software KVM (one keyboard and mouse, shared clipboard, and LAN f
 
 ## Overview
 
-Hopscot lets you control multiple computers on your local network using a single keyboard and mouse, with DTLS-encrypted input transport over UDP, temporary 6-digit code pairing, bidirectional plain-text clipboard sync, and peer-to-peer file transfers.
+Hopscot is Revanth Roshan’s Rust software KVM for controlling multiple computers on a local network. It uses WebRTC.rs’s DTLS implementation for encrypted input over UDP and adds 6-digit pairing, bidirectional clipboard sync, and peer-to-peer file transfers. The transport builds on an adaptation of Lan Mouse, the crossing animations draw from Beamer, and the native desktop UI adapts elements of ytm-rs.
 
 - **Daemon & CLI**: Root Rust workspace (`hopscot`, `hopscot cli`, `hopscot daemon`).
 - **Desktop GUI**: Native `egui`/`eframe` application in `hopscot-ui/` (`hopscot-ui`), featuring a monochrome theme, Pair a device (6-digit LAN code + SHA-256 verification), Workspace arrangement canvas, Devices (clipboard & file-transfer controls), 18-effect crossing visuals, and Diagnostics.
@@ -24,7 +24,7 @@ Hopscot lets you control multiple computers on your local network using a single
 ## Features & Architecture
 
 - **Input sharing**: Edge-based screen switching using `libei` / InputCapture portal v2 on KDE Plasma Wayland and low-level hooks / `SendInput` on Windows.
-- **Encryption & pairing**: All network traffic is encrypted via DTLS over UDP (`webrtc-dtls`) with mutual SHA-256 certificate fingerprint verification and 2-minute 6-digit pairing codes.
+- **Encryption & pairing**. Input traffic uses WebRTC.rs DTLS over UDP with pinned SHA-256 certificate fingerprints. Code pairing uses a 6-digit code with a two-minute expiry. File transfers use a separate TLS connection.
 - **Clipboard sync**: Opt-in per paired peer, plain-text up to 64 KiB, synced immediately while active.
 - **File transfer**: Peer-to-peer file and folder transfers with explicit receiver offer/accept/decline/cancel and progress tracking.
 
@@ -162,14 +162,13 @@ port = 4242
 
 ## Attribution
 
-Hopscot is based on **lan-mouse** by feschber (GPL-3.0):
-https://github.com/feschber/lan-mouse
+Hopscot is based on a Rust adaptation of [Lan Mouse by feschber](https://github.com/feschber/lan-mouse) (GPL-3.0). The desktop theme, widgets, and scroll behavior adapt [ytm-rs](https://github.com/grapedjuice/ytm-rs), with source credits in the [UI attribution map](hopscot-ui/UPSTREAM.md). Crossing effects draw inspiration from and adapt work from [Beamer](https://github.com/kalkman-code/beamer). See the [crossing effect source notes](docs/plans/2026-12-12-windows-core-and-feature-discussion.md).
 
 License is `GPL-3.0-or-later`; `LICENSE`, existing copyright notices, and upstream commit history are preserved.
 
 ### Hopscot Changes & Integrated Upstream PRs
 
-- Rebranded user-facing application, binary, directories, desktop/service files, and UI to **Hopscot** while keeping internal workspace crate names.
+- Added Hopscot’s desktop branding and per-user installers for Linux and Windows.
 - Built the native monochrome `egui`/`eframe` desktop GUI (`hopscot-ui`) and removed the legacy GTK4/libadwaita frontend.
 - Added 6-digit LAN code pairing, bidirectional plain-text clipboard sync, LAN file transfer, and 18-effect crossing visuals.
 - Integrated upstream PRs `#515` (InputCapture v2 `restore_token` persistence), `#516` (`SendInput` fail-fast), and `#533` (outgoing peer fingerprint verification).
