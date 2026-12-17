@@ -44,7 +44,7 @@ To install a prerelease, pass its GitHub release tag in place of `--from-release
 curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/dev/scripts/install-linux.sh | bash -s -- --tag=RELEASE_TAG
 ```
 
-Open **Hopscot** from your app menu. To uninstall, run the same script with `--uninstall`. It leaves your pairing and preferences in place.
+Open **Hopscot** from your app menu. To uninstall, run the same script with `--uninstall`. It closes Hopscot, stops its daemon, and preserves your pairing and preferences.
 
 ## Building from Source
 

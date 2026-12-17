@@ -42,28 +42,51 @@ cleanup() {
 }
 trap cleanup EXIT
 
+installed_pids() {
+    local name=$1 pid exe
+    for pid in $(pgrep -u "$EUID" -x "$name" || true); do
+        exe=$(readlink "/proc/$pid/exe" || true)
+        case "${exe%" (deleted)"}" in
+            "$bin_dir/$name"|"$app_dir"/version.*/"$name") printf '%s\n' "$pid" ;;
+        esac
+    done
+}
+
+stop_installed() {
+    local name=$1 signal=$2 pid attempt
+    for pid in $(installed_pids "$name"); do
+        kill "-$signal" "$pid" 2>/dev/null || true
+    done
+    for ((attempt = 0; attempt < 50; attempt++)); do
+        [[ -z $(installed_pids "$name") ]] && return
+        sleep 0.1
+    done
+    die "Could not stop $name. Close it and retry the uninstall."
+}
+
 mkdir -p -- "$app"
 exec 9>"$app/.install.lock"
 flock -n 9 || die "A Hopscot setup is already running."
-for pid in $(pgrep -u "$EUID" -x 'hopscot(-ui)?' || true); do
-    exe=$(readlink "/proc/$pid/exe" || true)
-    case "${exe%" (deleted)"}" in
-        "$bin/hopscot"|"$bin/hopscot-ui"|"$app"/version.*)
-            die "Quit Hopscot and stop its daemon before running setup." ;;
-    esac
-done
+app_dir=$(realpath -- "$app")
+bin_dir=$(realpath -m -- "$bin")
 
 previous=$(readlink "$app/current" || true)
 if $uninstall; then
     [[ $previous == version.* && $previous != */* ]] || die "No packaged Hopscot installation was found."
+    stop_installed hopscot-ui TERM
+    # SIGINT follows the daemon's input and file-transfer shutdown path.
+    stop_installed hopscot INT
+    if command -v systemctl >/dev/null; then
+        fragment=$(systemctl --user show --property=FragmentPath --value hopscot.service 2>/dev/null || true)
+        if [[ $fragment -ef $unit ]]; then
+            systemctl --user disable --now hopscot.service
+        fi
+    fi
     for executable in hopscot hopscot-ui; do
         if [[ $(readlink "$bin/$executable" || true) == "$app/current/$executable" ]]; then
             rm -- "$bin/$executable"
         fi
     done
-    if command -v systemctl >/dev/null; then
-        systemctl --user disable hopscot.service 2>/dev/null || true
-    fi
     rm -f -- "$entry" "$icon" "$unit" "$app/current"
     rm -rf -- "$app/$previous"
     if command -v systemctl >/dev/null; then
@@ -74,6 +97,10 @@ if $uninstall; then
     fi
     echo "Uninstalled Hopscot. Pairing and preferences are preserved."
     exit 0
+fi
+
+if [[ -n $(installed_pids hopscot-ui) || -n $(installed_pids hopscot) ]]; then
+    die "Quit Hopscot and stop its daemon before running setup."
 fi
 
 payload=
