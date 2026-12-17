@@ -170,10 +170,6 @@ impl FileTransferUi {
         true
     }
 
-    pub fn open_send(&mut self) {
-        self.receiving_tab = false;
-    }
-
     pub fn is_receiving_tab(&self) -> bool {
         self.receiving_tab
     }
