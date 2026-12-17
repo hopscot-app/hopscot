@@ -28,6 +28,24 @@ Hopscot lets you control multiple computers on your local network using a single
 - **Clipboard sync**: Opt-in per paired peer, plain-text up to 64 KiB, synced immediately while active.
 - **File transfer**: Peer-to-peer file and folder transfers with explicit receiver offer/accept/decline/cancel and progress tracking.
 
+## Install Hopscot
+
+**Windows x64:** Download and run `Hopscot-Setup-x86_64.exe` from [Releases](https://github.com/revanthlol/hopscot/releases). Setup installs the desktop app and its background daemon and CLI together for the current user. Open **Hopscot** from the Start menu. Remove it from **Settings → Apps → Installed apps**. Pairing and preferences are preserved during upgrades and uninstall.
+
+**Linux x64 or ARM64:** Run the installer as your desktop user. It downloads a prebuilt package and checks its SHA-256 checksum before installing.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/dev/scripts/install-linux.sh | bash -s -- --from-release
+```
+
+To install a prerelease, pass its GitHub release tag in place of `--from-release`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/dev/scripts/install-linux.sh | bash -s -- --tag=RELEASE_TAG
+```
+
+Open **Hopscot** from your app menu. To uninstall, run the same script with `--uninstall`. It leaves your pairing and preferences in place.
+
 ## Building from Source
 
 ### Linux (KDE Plasma Wayland)
@@ -73,13 +91,19 @@ Start the background service:
 hopscot daemon
 ```
 
-Launch the desktop GUI (`hopscot-ui`), or pass `HOPSCOT_HIDDEN=1` to start it hidden. Debug logging uses `HOPSCOT_LOG_LEVEL=debug`.
+Open Hopscot from your app menu or run `hopscot-ui`. The desktop app starts its daemon automatically. Set `HOPSCOT_HIDDEN=1` to start it hidden. Debug logging uses `HOPSCOT_LOG_LEVEL=debug`.
 
 ### Command Line Interface
 
 ```sh
 hopscot cli help
 hopscot cli <cmd> help
+```
+
+From PowerShell with the Windows setup installation:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\Hopscot\hopscot.exe" cli --help
 ```
 
 ### Systemd User Service (Linux)

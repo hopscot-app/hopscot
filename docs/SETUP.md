@@ -1,5 +1,7 @@
 # Build and run Hopscot on Linux and Windows
 
+For the Windows setup executable and the Linux curl installer, see [Install Hopscot](../README.md#install-hopscot). The instructions below cover the source build.
+
 Use the consolidated `hopscot-dev` branch for development. The daemon and CLI
 are built from the root workspace. The optional product GUI is a separate app
 that connects to the local daemon.

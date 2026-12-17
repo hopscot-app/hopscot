@@ -94,9 +94,6 @@
               [
                 rustToolchain
                 pkg-config
-                gtk4
-                libadwaita
-                librsvg
               ]
               ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [
                 libX11

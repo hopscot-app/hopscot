@@ -3,7 +3,6 @@ run-name: "Release - ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name
 
 on:
   push:
-    branches: [ "main" ]
     tags:
       - v**
   workflow_dispatch:
@@ -30,160 +29,45 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  linux-release-build:
-    runs-on: ubuntu-22.04
+  linux:
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            arch: x86_64
+          - runner: ubuntu-22.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
     steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install libx11-dev libxtst-dev
-        sudo apt-get install libadwaita-1-dev libgtk-4-dev
-    - name: Release Build
-      run: |
-        cargo build --release --locked
-        cp target/release/hopscot hopscot-linux-x86_64
-    - name: Package Tarball and Deb
-      run: |
-        mkdir -p dist/hopscot-linux-x86_64
-        cp target/release/hopscot dist/hopscot-linux-x86_64/hopscot
-        cp io.github.revanthlol.Hopscot.desktop dist/hopscot-linux-x86_64/
-        cp lan-mouse-gtk/resources/io.github.revanthlol.Hopscot.svg dist/hopscot-linux-x86_64/
-        cp service/hopscot.service dist/hopscot-linux-x86_64/
-        cp scripts/install-linux.sh dist/hopscot-linux-x86_64/install-linux.sh
-        chmod +x dist/hopscot-linux-x86_64/install-linux.sh
-        cp LICENSE dist/hopscot-linux-x86_64/LICENSE
-        cp README.md dist/hopscot-linux-x86_64/README.md
-        if [ -f docs/SETUP.md ]; then cp docs/SETUP.md dist/hopscot-linux-x86_64/SETUP.md; fi
-        tar -C dist -czf hopscot-linux-x86_64.tar.gz hopscot-linux-x86_64
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libgl1-mesa-dev libegl1-mesa-dev libx11-dev
+      - name: Build and package Hopscot
+        run: |
+          cargo build --release --locked --no-default-features --features libei_capture,libei_emulation,rdp_emulation
+          cargo build --release --locked --manifest-path hopscot-ui/Cargo.toml
+          scripts/package-linux.sh "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: dist/hopscot-linux-${{ matrix.arch }}.tar.gz*
+          if-no-files-found: error
 
-        pkg="dist/deb_amd64"
-        mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
-          "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/lib/systemd/user" \
-          "$pkg/usr/share/doc/hopscot"
-        install -Dm755 target/release/hopscot "$pkg/usr/bin/hopscot"
-        install -Dm644 io.github.revanthlol.Hopscot.desktop "$pkg/usr/share/applications/io.github.revanthlol.Hopscot.desktop"
-        install -Dm644 lan-mouse-gtk/resources/io.github.revanthlol.Hopscot.svg "$pkg/usr/share/icons/hicolor/scalable/apps/io.github.revanthlol.Hopscot.svg"
-        install -Dm644 service/hopscot.service "$pkg/usr/lib/systemd/user/hopscot.service"
-        install -Dm644 LICENSE "$pkg/usr/share/doc/hopscot/LICENSE"
-        version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
-        printf 'Package: hopscot\nVersion: %s\nSection: utils\nPriority: optional\nArchitecture: amd64\nMaintainer: Hopscot <noreply@github.com>\nDepends: libgtk-4-1, libadwaita-1-0, libx11-6, libxtst6\nDescription: Software KVM switch for mouse and keyboard sharing over LAN\n' "$version" > "$pkg/DEBIAN/control"
-        dpkg-deb --build "$pkg" "hopscot_${version}_amd64.deb"
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: hopscot-linux-x86_64
-        path: |
-          hopscot-linux-x86_64
-          hopscot-linux-x86_64.tar.gz
-          hopscot_*.deb
-
-  linux-arm64-release-build:
-    runs-on: ubuntu-22.04-arm
-    steps:
-    - uses: actions/checkout@v6
-    - name: install dependencies
-      run: |
-        sudo apt-get update
-        sudo apt-get install libx11-dev libxtst-dev
-        sudo apt-get install libadwaita-1-dev libgtk-4-dev
-    - name: Release Build
-      run: |
-        cargo build --release --locked
-        cp target/release/hopscot hopscot-linux-arm64
-    - name: Package Tarball and Deb
-      run: |
-        mkdir -p dist/hopscot-linux-arm64
-        cp target/release/hopscot dist/hopscot-linux-arm64/hopscot
-        cp io.github.revanthlol.Hopscot.desktop dist/hopscot-linux-arm64/
-        cp lan-mouse-gtk/resources/io.github.revanthlol.Hopscot.svg dist/hopscot-linux-arm64/
-        cp service/hopscot.service dist/hopscot-linux-arm64/
-        cp scripts/install-linux.sh dist/hopscot-linux-arm64/install-linux.sh
-        chmod +x dist/hopscot-linux-arm64/install-linux.sh
-        cp LICENSE dist/hopscot-linux-arm64/LICENSE
-        cp README.md dist/hopscot-linux-arm64/README.md
-        if [ -f docs/SETUP.md ]; then cp docs/SETUP.md dist/hopscot-linux-arm64/SETUP.md; fi
-        tar -C dist -czf hopscot-linux-arm64.tar.gz hopscot-linux-arm64
-
-        pkg="dist/deb_arm64"
-        mkdir -p "$pkg/DEBIAN" "$pkg/usr/bin" "$pkg/usr/share/applications" \
-          "$pkg/usr/share/icons/hicolor/scalable/apps" "$pkg/usr/lib/systemd/user" \
-          "$pkg/usr/share/doc/hopscot"
-        install -Dm755 target/release/hopscot "$pkg/usr/bin/hopscot"
-        install -Dm644 io.github.revanthlol.Hopscot.desktop "$pkg/usr/share/applications/io.github.revanthlol.Hopscot.desktop"
-        install -Dm644 lan-mouse-gtk/resources/io.github.revanthlol.Hopscot.svg "$pkg/usr/share/icons/hicolor/scalable/apps/io.github.revanthlol.Hopscot.svg"
-        install -Dm644 service/hopscot.service "$pkg/usr/lib/systemd/user/hopscot.service"
-        install -Dm644 LICENSE "$pkg/usr/share/doc/hopscot/LICENSE"
-        version=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
-        printf 'Package: hopscot\nVersion: %s\nSection: utils\nPriority: optional\nArchitecture: arm64\nMaintainer: Hopscot <noreply@github.com>\nDepends: libgtk-4-1, libadwaita-1-0, libx11-6, libxtst6\nDescription: Software KVM switch for mouse and keyboard sharing over LAN\n' "$version" > "$pkg/DEBIAN/control"
-        dpkg-deb --build "$pkg" "hopscot_${version}_arm64.deb"
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: hopscot-linux-arm64
-        path: |
-          hopscot-linux-arm64
-          hopscot-linux-arm64.tar.gz
-          hopscot_*.deb
-
-  windows-release-build:
+  windows:
     runs-on: windows-latest
     steps:
-    - uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
-    # needed for cache restore
-    - name: create gtk dir
-      run: mkdir C:\gtk-build\gtk\x64\release
-    - uses: actions/cache@v3
-      id: cache
-      with:
-        path: c:/gtk-build/gtk/x64/release/**
-        key: gtk-windows-build
-        restore-keys: gtk-windows-build
-    - name: Update path
-      run: |
-        echo "PKG_CONFIG=C:\gtk-build\gtk\x64\release\bin\pkgconf.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-        echo "C:\pkg-config-lite-0.28-1\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        echo "C:\gtk-build\gtk\x64\release\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-        echo $env:GITHUB_PATH
-        echo $env:PATH
-    - name: Install dependencies
-      if: steps.cache.outputs.cache-hit != 'true'
-      run: |
-        # choco install msys2
-        # choco install visualstudio2022-workload-vctools
-        # choco install pkgconfiglite
-        py -m venv .venv
-        .venv\Scripts\activate.ps1
-        py -m pip install gvsbuild
-        # see https://github.com/wingtk/gvsbuild/pull/1004
-        Move-Item "C:\Program Files\Git\usr\bin" "C:\Program Files\Git\usr\notbin"
-        Move-Item "C:\Program Files\Git\bin" "C:\Program Files\Git\notbin"
-        gvsbuild build --vs-ver=vs2026 --msys-dir=C:\msys64 gtk4 libadwaita librsvg
-        Move-Item "C:\Program Files\Git\usr\notbin" "C:\Program Files\Git\usr\bin"
-        Move-Item "C:\Program Files\Git\notbin" "C:\Program Files\Git\bin"
-    - uses: actions/checkout@v6
-    - name: Release Build
-      run: cargo build --release --locked
-    - name: Create Archive
-      run: |
-        mkdir "hopscot-windows"
-        Get-Childitem -Path "C:\\gtk-build\\gtk\\x64\\release\\bin\\*.dll" -File -Recurse | Copy-Item -Destination "hopscot-windows"
-        Copy-Item -Path "target\release\hopscot.exe" -Destination "hopscot-windows"
-        Copy-Item -Path "LICENSE" -Destination "hopscot-windows"
-        Copy-Item -Path "scripts\install-windows.ps1" -Destination "hopscot-windows"
-        Copy-Item -Path "scripts\windows-elevated-mode.ps1" -Destination "hopscot-windows"
-        if (Test-Path "docs\SETUP.md") { Copy-Item -Path "docs\SETUP.md" -Destination "hopscot-windows" }
-        Compress-Archive -Path "hopscot-windows\*" -DestinationPath hopscot-windows-x86_64.zip
-        Copy-Item -Path "scripts\install-windows.ps1" -Destination "install-windows.ps1"
-    - name: Upload build artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: hopscot-windows-x86_64
-        path: |
-          hopscot-windows-x86_64.zip
-          install-windows.ps1
+      - uses: actions/checkout@v6
+      - name: Install NSIS
+        run: choco install nsis --yes --no-progress
+      - name: Build the Windows installer
+        run: ./scripts/build-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x86_64
+          path: dist/Hopscot-Setup-x86_64.exe*
+          if-no-files-found: error
 
   macos-release-build:
     if: github.event.inputs.include_macos == 'true'
@@ -193,7 +77,7 @@ jobs:
     - name: install dependencies
       run: |
         brew install --cask inkscape
-        brew install gtk4 libadwaita imagemagick librsvg
+        brew install imagemagick librsvg
     - name: Release Build
       run: |
         cargo build --release
@@ -224,7 +108,7 @@ jobs:
     - name: install dependencies
       run: |
         brew install --cask inkscape
-        brew install gtk4 libadwaita imagemagick librsvg
+        brew install imagemagick librsvg
     - name: Release Build
       run: |
         cargo build --release
@@ -248,46 +132,35 @@ jobs:
         path: target/release/bundle/osx/hopscot-macos-arm64.zip
 
   release:
-    name: "Release"
-    needs: [windows-release-build, linux-release-build, linux-arm64-release-build]
-    runs-on: "ubuntu-latest"
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
     steps:
-    - name: Download build artifacts
-      uses: actions/download-artifact@v4
-    - name: Get short SHA
-      id: vars
-      run: echo "short_sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-    - name: Create Manual Release
-      if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-      uses: softprops/action-gh-release@v2
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        tag_name: ${{ format('{0}-{1}', github.event.inputs.name || github.ref_name, steps.vars.outputs.short_sha) }}
-        name: ${{ format('{0}-{1}', github.event.inputs.name || github.ref_name, steps.vars.outputs.short_sha) }}
-        prerelease: ${{ github.event.inputs.prerelease == 'true' }}
-        generate_release_notes: true
-        files: |
-          hopscot-linux-x86_64/hopscot-linux-x86_64
-          hopscot-linux-x86_64/hopscot-linux-x86_64.tar.gz
-          hopscot-linux-x86_64/hopscot_*.deb
-          hopscot-linux-arm64/hopscot-linux-arm64
-          hopscot-linux-arm64/hopscot-linux-arm64.tar.gz
-          hopscot-linux-arm64/hopscot_*.deb
-          hopscot-windows-x86_64/hopscot-windows-x86_64.zip
-          hopscot-windows-x86_64/install-windows.ps1
-    - name: Create Tagged Release
-      if: startsWith(github.ref, 'refs/tags/')
-      uses: softprops/action-gh-release@v2
-      with:
-        token: ${{ secrets.GITHUB_TOKEN }}
-        name: ${{ github.ref_name }}
-        generate_release_notes: true
-        files: |
-          hopscot-linux-x86_64/hopscot-linux-x86_64
-          hopscot-linux-x86_64/hopscot-linux-x86_64.tar.gz
-          hopscot-linux-x86_64/hopscot_*.deb
-          hopscot-linux-arm64/hopscot-linux-arm64
-          hopscot-linux-arm64/hopscot-linux-arm64.tar.gz
-          hopscot-linux-arm64/hopscot_*.deb
-          hopscot-windows-x86_64/hopscot-windows-x86_64.zip
-          hopscot-windows-x86_64/install-windows.ps1
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: dist
+      - name: Select release tag
+        id: tag
+        env:
+          NAME: ${{ inputs.name }}
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+          else
+            tag="${NAME:-dev}-${GITHUB_SHA::7}"
+          fi
+          [[ "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]
+          printf 'name=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.name }}
+          target_commitish: ${{ github.sha }}
+          prerelease: ${{ github.ref_type != 'tag' && inputs.prerelease }}
+          fail_on_unmatched_files: true
+          generate_release_notes: true
+          files: |
+            dist/Hopscot-Setup-x86_64.exe
+            dist/Hopscot-Setup-x86_64.exe.sha256
+            dist/hopscot-linux-*.tar.gz
+            dist/hopscot-linux-*.tar.gz.sha256

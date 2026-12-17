@@ -23,6 +23,7 @@ strip = true
 panic = "abort"
 
 [build-dependencies]
+embed-resource = "3.0.12"
 shadow-rs = "1.2.0"
 
 [dependencies]

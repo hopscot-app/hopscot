@@ -10,6 +10,9 @@ license = "GPL-3.0-only"
 publish = false
 description = "Hopscot desktop frontend connected to the existing service over IPC"
 
+[build-dependencies]
+embed-resource = "3.0.12"
+
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = ["clipboard", "default_fonts", "glow", "wayland", "x11"] }
 egui = "0.37"
