@@ -38,8 +38,8 @@ pub(super) fn show(ui: &mut Ui, rgb: &mut [u8; 3], p: Palette) -> bool {
     ui.painter().rect(
         rect,
         9,
-        p.glass(if response.hovered() { 0.10 } else { 0.055 }),
-        Stroke::new(1.0, p.glass(0.14)),
+        p.control(if response.hovered() { 1.0 } else { 0.0 }),
+        Stroke::new(1.0, p.control_border()),
         StrokeKind::Inside,
     );
     let chip = Rect::from_center_size(rect.left_center() + vec2(19.0, 0.0), vec2(20.0, 20.0));
@@ -74,8 +74,8 @@ pub(super) fn show(ui: &mut Ui, rgb: &mut [u8; 3], p: Palette) -> bool {
         .gap(6.0)
         .frame(
             Frame::new()
-                .fill(p.surface())
-                .stroke(Stroke::new(1.0, p.glass(0.16)))
+                .fill(p.menu())
+                .stroke(Stroke::new(1.0, p.control_border()))
                 .corner_radius(12)
                 .inner_margin(12),
         )

@@ -4,12 +4,12 @@ Both devices need the pairing build and a running Hopscot app or daemon.
 Keep each device's normal Hopscot input port. The temporary pairing listener
 uses UDP 4243 on the host by default, so allow it in the host firewall if needed.
 
-## GTK
+## Desktop app
 
-Choose **Pair device**. On one computer, select **Show a pairing code**.
-On the other, enter the displayed LAN IPv4 address, pairing port and six digits,
-then click **Pair with other device**. The code expires after 60 seconds.
-Close the pairing window to cancel it.
+On a fresh install, Hopscot opens **Pair device**. On one computer, choose
+**Generate code**. On the other, use the connect form and enter the displayed LAN
+IPv4 address, pairing port, and six digits. The code expires after two minutes.
+After pairing succeeds, Hopscot opens **Devices** with the new peer selected.
 
 ## CLI
 

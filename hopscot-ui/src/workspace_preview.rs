@@ -133,12 +133,14 @@ impl Device {
     }
 
     pub fn status(&self, paused: bool) -> &'static str {
-        if !self.online {
-            "Offline"
-        } else if paused || !self.sharing {
+        if paused || !self.sharing {
             "Paused"
-        } else {
+        } else if self.online {
             "Connected"
+        } else if self.handle.is_some() {
+            "Idle"
+        } else {
+            "Offline"
         }
     }
 
@@ -577,7 +579,9 @@ impl Preview {
         let layout_editable = connected
             && live
                 .as_ref()
-                .is_none_or(|app| app.arrangement_sent_at.is_none());
+                .is_none_or(|app| {
+                    app.arrangement_sent_at.is_none() && app.layout_sync_in_flight.is_empty()
+                });
 
         if width < 980.0 {
             widgets::card(ui, self.palette, |ui| {
@@ -1158,8 +1162,8 @@ pub(crate) fn config_text_input(
 pub(crate) fn choice_popup<'a>(trigger: &'a egui::Response, p: Palette) -> egui::Popup<'a> {
     egui::Popup::menu(trigger).gap(5.0).frame(
         Frame::new()
-            .fill(p.surface())
-            .stroke(Stroke::new(1.0, p.glass(0.16)))
+            .fill(p.menu())
+            .stroke(Stroke::new(1.0, p.control_border()))
             .corner_radius(12)
             .inner_margin(5)
             .shadow(egui::Shadow {
@@ -1210,14 +1214,21 @@ pub(crate) fn picker_row(
         response.hovered(),
         0.14,
     );
-    let base = if trigger || selected { 0.055 } else { 0.0 };
-    let fill = p.glass(base + 0.055 * hover);
+    let fill = if trigger || selected {
+        p.control(hover)
+    } else {
+        p.glass(0.055 * hover)
+    };
     let painter = ui.painter();
     painter.rect(
         rect,
         9,
         fill,
-        Stroke::new(1.0, p.glass(if trigger { 0.12 } else { 0.0 })),
+        if trigger {
+            Stroke::new(1.0, p.control_border())
+        } else {
+            Stroke::NONE
+        },
         egui::StrokeKind::Inside,
     );
     widgets::focus_ring(ui, &response, rect, 9.0, p);
@@ -1310,6 +1321,9 @@ mod tests {
         assert_eq!(d.clipboard_state(false), ClipboardState::Waiting);
         d.online = false;
         assert_eq!(d.clipboard_state(false), ClipboardState::PeerOffline);
+        d.handle = Some(0);
+        assert_eq!(d.status(false), "Idle");
+        assert_eq!(d.status(true), "Paused");
         d.local_clipboard = false;
         assert_eq!(d.clipboard_state(false), ClipboardState::Off);
     }

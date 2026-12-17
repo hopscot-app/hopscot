@@ -4,7 +4,7 @@ use std::{
     fmt::Display,
 };
 
-use input_event::{Event, KeyboardEvent};
+use input_event::{Event, KeyboardEvent, PointerEvent};
 
 pub use self::error::{EmulationCreationError, EmulationError, InputEmulationError};
 
@@ -97,6 +97,7 @@ pub struct InputEmulation {
     emulation: Box<dyn Emulation>,
     handles: HashSet<EmulationHandle>,
     pressed_keys: HashMap<EmulationHandle, HashSet<u32>>,
+    pressed_buttons: HashMap<EmulationHandle, HashSet<u32>>,
 }
 
 impl InputEmulation {
@@ -120,6 +121,7 @@ impl InputEmulation {
             emulation,
             handles: HashSet::new(),
             pressed_keys: HashMap::new(),
+            pressed_buttons: HashMap::new(),
         })
     }
 
@@ -173,6 +175,17 @@ impl InputEmulation {
                 }
                 Ok(())
             }
+            Event::Pointer(PointerEvent::Button { button, state, .. }) => {
+                self.emulation.consume(event, handle).await?;
+                if let Some(buttons) = self.pressed_buttons.get_mut(&handle) {
+                    if state == 0 {
+                        buttons.remove(&button);
+                    } else {
+                        buttons.insert(button);
+                    }
+                }
+                Ok(())
+            }
             _ => self.emulation.consume(event, handle).await,
         }
     }
@@ -184,6 +197,7 @@ impl InputEmulation {
     pub async fn create(&mut self, handle: EmulationHandle) -> bool {
         if self.handles.insert(handle) {
             self.pressed_keys.insert(handle, HashSet::new());
+            self.pressed_buttons.insert(handle, HashSet::new());
             self.emulation.create(handle).await;
             true
         } else {
@@ -195,6 +209,16 @@ impl InputEmulation {
         let _ = self.release_keys(handle).await;
         if self.handles.remove(&handle) {
             self.pressed_keys.remove(&handle);
+            for button in self.pressed_buttons.remove(&handle).into_iter().flatten() {
+                let event = Event::Pointer(PointerEvent::Button {
+                    time: 0,
+                    button,
+                    state: 0,
+                });
+                if let Err(error) = self.emulation.consume(event, handle).await {
+                    log::warn!("could not release pointer button {button}: {error}");
+                }
+            }
             self.emulation.destroy(handle).await
         }
     }
@@ -268,4 +292,50 @@ trait Emulation: Send {
     async fn create(&mut self, handle: EmulationHandle);
     async fn destroy(&mut self, handle: EmulationHandle);
     async fn terminate(&mut self);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    struct RecordedInput(Arc<Mutex<Vec<Event>>>);
+
+    #[async_trait]
+    impl Emulation for RecordedInput {
+        async fn consume(
+            &mut self,
+            event: Event,
+            _: EmulationHandle,
+        ) -> Result<(), EmulationError> {
+            self.0.lock().unwrap().push(event);
+            Ok(())
+        }
+
+        async fn create(&mut self, _: EmulationHandle) {}
+        async fn destroy(&mut self, _: EmulationHandle) {}
+        async fn terminate(&mut self) {}
+    }
+
+    #[tokio::test]
+    async fn destroying_a_peer_releases_the_mouse_button_it_held() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut input = InputEmulation {
+            emulation: Box::new(RecordedInput(events.clone())),
+            handles: HashSet::new(),
+            pressed_keys: HashMap::new(),
+            pressed_buttons: HashMap::new(),
+        };
+        let button = |state| {
+            Event::Pointer(PointerEvent::Button {
+                time: 0,
+                button: input_event::BTN_LEFT,
+                state,
+            })
+        };
+        input.create(1).await;
+        input.consume(button(1), 1).await.unwrap();
+        input.destroy(1).await;
+        assert_eq!(events.lock().unwrap().last(), Some(&button(0)));
+    }
 }

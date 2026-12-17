@@ -16,6 +16,8 @@ use tokio::{sync::oneshot, time::timeout};
 use webrtc_dtls::crypto::Certificate;
 use webrtc_util::Conn;
 
+use crate::connect::LanMouseConnectionError;
+
 const TAG: u8 = 0xd3;
 const VERSION: u8 = 1;
 pub(crate) const MAX_FRAME: usize = 1200;
@@ -63,6 +65,7 @@ pub(crate) struct InboundControl {
 pub(crate) enum SendOutcome {
     Response(ControlResponse),
     PeerOffline,
+    AuthenticationFailed,
     PeerUnsupported,
     TimedOut,
 }
@@ -130,21 +133,29 @@ pub(crate) async fn send_request(
             continue;
         }
         tried.push(addr);
-        let Ok(Ok((conn, _))) = timeout(
-            CONTROL_TIMEOUT,
-            crate::connect::connect(addr, cert.clone(), pin_set.clone()),
-        )
-        .await
-        else {
-            continue;
+        let conn = match crate::connect::connect(addr, cert.clone(), pin_set.clone()).await {
+            Ok((conn, _)) => conn,
+            Err((_, LanMouseConnectionError::Unauthorized(_))) => {
+                last_failure = SendOutcome::AuthenticationFailed;
+                continue;
+            }
+            Err((addr, error)) => {
+                log::debug!("could not connect to {addr} for peer control: {error}");
+                continue;
+            }
         };
-        if timeout(CONTROL_TIMEOUT, conn.send(&frame))
-            .await
-            .is_err_and(|_| true)
-        {
-            let _ = conn.close().await;
-            last_failure = SendOutcome::TimedOut;
-            continue;
+        match timeout(CONTROL_TIMEOUT, conn.send(&frame)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                log::debug!("could not send peer control request to {addr}: {error}");
+                let _ = conn.close().await;
+                continue;
+            }
+            Err(_) => {
+                let _ = conn.close().await;
+                last_failure = SendOutcome::TimedOut;
+                continue;
+            }
         }
         let mut buf = [0u8; MAX_FRAME + 1];
         let outcome = match timeout(CONTROL_TIMEOUT, conn.recv(&mut buf)).await {

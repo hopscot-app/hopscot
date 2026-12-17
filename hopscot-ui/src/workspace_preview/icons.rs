@@ -243,7 +243,7 @@ impl IconCache {
         let (fill, fg) = if kind == IconKind::DeleteDevice {
             let emphasis = if primary { 1.0 } else { hover };
             (
-                widgets::lerp(palette.glass(0.08), DESTRUCTIVE, emphasis),
+                widgets::lerp(palette.control(0.0), DESTRUCTIVE, emphasis),
                 widgets::lerp(palette.text(), Color32::WHITE, emphasis),
             )
         } else if primary {
@@ -252,7 +252,7 @@ impl IconCache {
                 widgets::on_fill(palette.accent),
             )
         } else {
-            (palette.glass(0.08 + 0.08 * hover), palette.text())
+            (palette.control(hover), palette.text())
         };
         let shrink = if response.is_pointer_button_down_on() {
             0.8
@@ -265,7 +265,7 @@ impl IconCache {
             ui.painter().rect_stroke(
                 drawn,
                 18.0,
-                Stroke::new(1.0, palette.glass(0.05 + 0.06 * hover)),
+                Stroke::new(1.0, palette.control_border()),
                 egui::StrokeKind::Inside,
             );
         }

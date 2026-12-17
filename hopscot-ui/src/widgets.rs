@@ -41,8 +41,8 @@ pub fn dialog(id: &'static str, palette: Palette) -> egui::Modal {
     egui::Modal::new(egui::Id::unique(id))
         .frame(
             Frame::new()
-                .fill(palette.surface())
-                .stroke(Stroke::new(1.0, palette.glass(0.1)))
+                .fill(palette.menu())
+                .stroke(Stroke::new(1.0, palette.control_border()))
                 .corner_radius(theme::SURFACE_RADIUS)
                 .inner_margin(22),
         )
@@ -334,7 +334,7 @@ fn pill_with_hover(
     let fill = if primary {
         lerp(palette.accent, Color32::WHITE, 0.12 * hover)
     } else {
-        palette.glass(0.08 + 0.08 * hover)
+        palette.control(hover)
     };
     let fg = if primary {
         on_fill(palette.accent)
@@ -355,7 +355,7 @@ fn pill_with_hover(
         ui.painter().rect_stroke(
             drawn,
             19.0,
-            Stroke::new(1.0, palette.glass(0.05 + 0.06 * hover)),
+            Stroke::new(1.0, palette.control_border()),
             egui::StrokeKind::Inside,
         );
     }
@@ -410,7 +410,7 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool, palette: Palette) -> Respo
     let response = named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let hover = theme::anim_bool(ui.ctx(), response.id.with("h"), response.hovered(), 0.15);
     let chosen = theme::anim_bool(ui.ctx(), response.id.with("selected"), selected, 0.2);
-    let base = palette.glass(0.08 + 0.05 * hover);
+    let base = palette.control(hover);
     let fill = lerp(base, palette.text(), chosen);
     ui.painter().rect_filled(rect, 16.0, fill);
     focus_ring(ui, &response, rect, 16.0, palette);
@@ -595,12 +595,14 @@ pub fn text_field(ui: &mut Ui, value: &mut String, hint: &str, palette: Palette)
         0.15,
     );
     let rect = response.rect;
-    ui.painter()
-        .rect_filled(rect, 10.0, palette.glass(0.08 + 0.03 * focus));
+    ui.painter().rect_filled(rect, 10.0, palette.field());
     ui.painter().rect_stroke(
         rect,
         10.0,
-        Stroke::new(1.0, palette.glass(0.06 + 0.18 * focus)),
+        Stroke::new(
+            1.0,
+            lerp(palette.control_border(), palette.secondary_accent(), focus),
+        ),
         egui::StrokeKind::Inside,
     );
     response

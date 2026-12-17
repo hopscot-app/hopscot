@@ -947,6 +947,35 @@ async fn bidirectional_arrangement_and_shared_crossing_sync() {
     assert_eq!(alice_after.pos, Position::Bottom);
     assert!(alice_after.offset < -0.1);
 
+    // The host can now send its own edit back through the same control interface.
+    bob_ipc
+        .send(FrontendRequest::UpdateLayout {
+            handle: alice_handle,
+            pos: Position::Left,
+            offset: -0.25,
+            screen_size: None,
+        })
+        .await;
+    loop {
+        if let FrontendEvent::LayoutSync { handle, outcome } = bob_ipc.next_event().await {
+            if handle != alice_handle {
+                continue;
+            }
+            assert_eq!(outcome, lan_mouse_ipc::LayoutSyncOutcome::Synced { displaced: None });
+            break;
+        }
+    }
+    alice_ipc.send(FrontendRequest::Enumerate()).await;
+    loop {
+        if let FrontendEvent::Enumerate(peers) = alice_ipc.next_event().await {
+            let (_, config, state) = peers.into_iter().find(|(h, _, _)| *h == bob_handle).unwrap();
+            assert_eq!(config.pos, Position::Right);
+            assert!(config.offset > 0.0);
+            assert!(!state.alive, "layout sync must work before the input session connects");
+            break;
+        }
+    }
+
     // Shared crossing approval on both sides, then Bob (pairing owner) pushes to Alice immediately
     let mut settings = input_emulation::CrossingSettings::default();
     settings.mode = input_emulation::CrossingMode::Shared;

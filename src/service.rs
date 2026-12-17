@@ -1108,6 +1108,11 @@ impl Service {
                 crate::peer_control::SendOutcome::PeerOffline => {
                     lan_mouse_ipc::LayoutSyncOutcome::PeerOffline
                 }
+                crate::peer_control::SendOutcome::AuthenticationFailed => {
+                    lan_mouse_ipc::LayoutSyncOutcome::Rejected(
+                        "The peer certificate does not match this pairing. Verify the peer before pairing again.".into(),
+                    )
+                }
                 crate::peer_control::SendOutcome::PeerUnsupported => {
                     lan_mouse_ipc::LayoutSyncOutcome::PeerUnsupported
                 }
@@ -1338,6 +1343,12 @@ impl Service {
                             );
                             match self.apply_local_layout(handle, target_edge, target_offset) {
                                 Ok(displaced) => {
+                                    self.notify_frontend(FrontendEvent::LayoutSync {
+                                        handle,
+                                        outcome: lan_mouse_ipc::LayoutSyncOutcome::Synced {
+                                            displaced: displaced.clone(),
+                                        },
+                                    });
                                     crate::peer_control::ControlResponse::LayoutResult {
                                         ok: true,
                                         displaced,
@@ -1431,6 +1442,10 @@ impl Service {
                         lan_mouse_ipc::CrossingTransferState::PeerOffline,
                         Some("Peer is offline or unreachable.".into()),
                     ),
+                    crate::peer_control::SendOutcome::AuthenticationFailed => (
+                        lan_mouse_ipc::CrossingTransferState::Unpaired,
+                        Some("Peer certificate does not match the pairing.".into()),
+                    ),
                     crate::peer_control::SendOutcome::PeerUnsupported
                     | crate::peer_control::SendOutcome::Response(_) => (
                         lan_mouse_ipc::CrossingTransferState::PeerUnsupported,
@@ -1479,6 +1494,10 @@ impl Service {
                     crate::peer_control::SendOutcome::PeerOffline => (
                         lan_mouse_ipc::CrossingTransferState::PeerOffline,
                         Some("Pairing host is offline or unreachable.".into()),
+                    ),
+                    crate::peer_control::SendOutcome::AuthenticationFailed => (
+                        lan_mouse_ipc::CrossingTransferState::Unpaired,
+                        Some("Host certificate does not match the pairing.".into()),
                     ),
                     crate::peer_control::SendOutcome::PeerUnsupported
                     | crate::peer_control::SendOutcome::Response(_) => (

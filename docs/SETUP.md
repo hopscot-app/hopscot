@@ -36,8 +36,17 @@ machines reach each other. A private hotspot or direct LAN is useful when campus
 Wi-Fi isolates devices. Keep the existing config directory and certificate when
 updating a machine that is already paired.
 
+Screen arrangement sync needs each peer to reach the other computer’s input
+port, UDP 4242 by default. A pairing code can succeed through UDP 4243 while
+layout sync is blocked. If the arrangement shows a local save and an unreachable
+input port, check both inbound firewall rules on the trusted LAN and retry sync.
+
 Set the other device on the physical edge where it sits, then try both directions.
 The default release chord is **Left Ctrl + Left Shift + Left Alt + Left Super**.
+To check disconnect recovery, cross to the other computer, hold a modifier and
+a mouse button, and disconnect the LAN while the mouse is still. Verify that
+the sender gets its cursor back and the receiver releases the held inputs. After
+reconnecting, verify that control stays local until the next intentional crossing.
 See [hardware validation](testing/hardware-2026-12-13.md) for the tested matrix and
 [the roadmap](plans/2026-12-13-hopscot-product-roadmap.md) for open scenarios.
 

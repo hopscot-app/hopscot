@@ -6,7 +6,7 @@ use lan_mouse_proto::{MAX_EVENT_SIZE, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use rustls::pki_types::CertificateDer;
 use std::{
-    cell::RefCell,
+    cell::Cell,
     collections::{HashMap, HashSet},
     io,
     net::SocketAddr,
@@ -20,6 +20,7 @@ use tokio::{
     sync::Mutex,
     task::{JoinSet, spawn_local},
 };
+use tokio_util::sync::CancellationToken;
 use webrtc_dtls::{
     config::{Config, ExtendedMasterSecretType},
     conn::DTLSConn,
@@ -46,6 +47,12 @@ pub(crate) enum LanMouseConnectionError {
 }
 
 const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(500);
+
+pub(crate) enum ConnectionEvent {
+    Message(ProtoEvent),
+    Closed,
+}
 
 /// Accept the peer only if its certificate fingerprint has been authorized,
 /// recording the fingerprint of a rejected certificate in `rejected`.
@@ -142,10 +149,9 @@ pub(crate) struct LanMouseConnection {
     authorized_keys: Arc<RwLock<HashMap<String, String>>>,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
-    recv_rx: Receiver<(ClientHandle, ProtoEvent)>,
-    recv_tx: Sender<(ClientHandle, ProtoEvent)>,
+    recv_rx: Receiver<(ClientHandle, ConnectionEvent)>,
+    recv_tx: Sender<(ClientHandle, ConnectionEvent)>,
     rejected_tx: Sender<String>,
-    ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 }
 
 impl LanMouseConnection {
@@ -165,11 +171,10 @@ impl LanMouseConnection {
             connecting: Default::default(),
             recv_rx,
             recv_tx,
-            ping_response: Default::default(),
         }
     }
 
-    pub(crate) async fn recv(&mut self) -> (ClientHandle, ProtoEvent) {
+    pub(crate) async fn recv(&mut self) -> (ClientHandle, ConnectionEvent) {
         self.recv_rx.recv().await.expect("channel closed")
     }
 
@@ -186,27 +191,9 @@ impl LanMouseConnection {
         event: ProtoEvent,
         handle: ClientHandle,
     ) -> Result<(), LanMouseConnectionError> {
-        let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
-        let buf = &buf[..len];
-        if let Some(addr) = self.client_manager.active_addr(handle) {
-            let conn = {
-                let conns = self.conns.lock().await;
-                conns.get(&addr).cloned()
-            };
-            if let Some(conn) = conn {
-                if !self.client_manager.alive(handle) {
-                    return Err(LanMouseConnectionError::TargetEmulationDisabled);
-                }
-                match conn.send(buf).await {
-                    Ok(_) => {}
-                    Err(e) => {
-                        log::warn!("client {handle} failed to send: {e}");
-                        disconnect(&self.client_manager, handle, addr, &self.conns).await;
-                    }
-                }
-                log::trace!("{event} >->->->->- {addr}");
-                return Ok(());
-            }
+        match self.send_connected(event, handle).await {
+            Err(LanMouseConnectionError::NotConnected) => {}
+            other => return other,
         }
 
         // check if we are already trying to connect
@@ -223,10 +210,44 @@ impl LanMouseConnection {
                 self.connecting.clone(),
                 self.recv_tx.clone(),
                 self.rejected_tx.clone(),
-                self.ping_response.clone(),
             ));
         }
         Err(LanMouseConnectionError::NotConnected)
+    }
+
+    pub(crate) async fn send_connected(
+        &self,
+        event: ProtoEvent,
+        handle: ClientHandle,
+    ) -> Result<(), LanMouseConnectionError> {
+        let addr = self
+            .client_manager
+            .active_addr(handle)
+            .ok_or(LanMouseConnectionError::NotConnected)?;
+        let conn = self
+            .conns
+            .lock()
+            .await
+            .get(&addr)
+            .cloned()
+            .ok_or(LanMouseConnectionError::NotConnected)?;
+        if !self.client_manager.alive(handle) {
+            return Err(LanMouseConnectionError::TargetEmulationDisabled);
+        }
+        let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
+        let error = match tokio::time::timeout(INPUT_SEND_TIMEOUT, conn.send(&buf[..len])).await {
+            Ok(Ok(_)) => {
+                log::trace!("{event} >->->->->- {addr}");
+                return Ok(());
+            }
+            Ok(Err(error)) => error.into(),
+            Err(_) => LanMouseConnectionError::Timeout,
+        };
+        disconnect(&self.client_manager, handle, addr, &conn, &self.conns).await;
+        spawn_local(async move {
+            let _ = conn.close().await;
+        });
+        Err(error)
     }
 }
 
@@ -238,9 +259,8 @@ async fn connect_to_handle(
     handle: ClientHandle,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
     connecting: Rc<Mutex<HashSet<ClientHandle>>>,
-    tx: Sender<(ClientHandle, ProtoEvent)>,
+    tx: Sender<(ClientHandle, ConnectionEvent)>,
     rejected_tx: Sender<String>,
-    ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
 ) -> Result<(), LanMouseConnectionError> {
     log::info!("client {handle} connecting ...");
     // sending did not work, figure out active conn.
@@ -282,8 +302,18 @@ async fn connect_to_handle(
             log::debug!("capability request to {addr} failed: {e}");
         }
 
-        // poll connection for active
-        spawn_local(ping_pong(addr, conn.clone(), ping_response.clone()));
+        let stopped = CancellationToken::new();
+        let ping_response = Rc::new(Cell::new(false));
+        let ping_conn = conn.clone();
+        let ping_stopped = stopped.clone();
+        let answered = ping_response.clone();
+        spawn_local(async move {
+            tokio::select! {
+                _ = ping_stopped.cancelled() => {}
+                _ = ping_pong(addr, ping_conn.as_ref(), &answered) => ping_stopped.cancel(),
+            }
+            let _ = ping_conn.close().await;
+        });
 
         // receiver
         spawn_local(receive_loop(
@@ -293,7 +323,8 @@ async fn connect_to_handle(
             conn,
             conns,
             tx,
-            ping_response.clone(),
+            ping_response,
+            stopped,
         ));
         return Ok(());
     }
@@ -301,29 +332,26 @@ async fn connect_to_handle(
     Err(LanMouseConnectionError::NotConnected)
 }
 
-async fn ping_pong(
-    addr: SocketAddr,
-    conn: Arc<dyn Conn + Send + Sync>,
-    ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
-) {
+async fn ping_pong(addr: SocketAddr, conn: &dyn Conn, ping_response: &Cell<bool>) {
     loop {
         let (buf, len) = ProtoEvent::Ping.into();
 
         // send 4 pings, at least one must be answered
         for _ in 0..4 {
-            if let Err(e) = conn.send(&buf[..len]).await {
-                log::warn!("{addr}: send error `{e}`, closing connection");
-                let _ = conn.close().await;
-                break;
+            if !matches!(
+                tokio::time::timeout(INPUT_SEND_TIMEOUT, conn.send(&buf[..len])).await,
+                Ok(Ok(_))
+            ) {
+                log::warn!("{addr}: heartbeat send failed, closing connection");
+                return;
             }
             log::trace!("PING >->->->->- {addr}");
 
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
 
-        if !ping_response.borrow_mut().remove(&addr) {
+        if !ping_response.replace(false) {
             log::warn!("{addr} did not respond, closing connection");
-            let _ = conn.close().await;
             return;
         }
     }
@@ -335,12 +363,18 @@ async fn receive_loop(
     addr: SocketAddr,
     conn: Arc<dyn Conn + Send + Sync>,
     conns: Rc<Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>>,
-    tx: Sender<(ClientHandle, ProtoEvent)>,
-    ping_response: Rc<RefCell<HashSet<SocketAddr>>>,
+    tx: Sender<(ClientHandle, ConnectionEvent)>,
+    ping_response: Rc<Cell<bool>>,
+    stopped: CancellationToken,
 ) {
     let mut buf = [0u8; crate::design_sync::MAX_FRAME + 1];
     let mut design = crate::design_sync::Link::new(conn.as_ref()).await;
-    while let Ok(len) = conn.recv(&mut buf).await {
+    loop {
+        let received = tokio::select! {
+            _ = stopped.cancelled() => break,
+            result = conn.recv(&mut buf) => result,
+        };
+        let Ok(len) = received else { break };
         if design.handle(conn.as_ref(), &buf[..len]).await {
             continue;
         }
@@ -356,7 +390,7 @@ async fn receive_loop(
                     ProtoEvent::Pong(b) => {
                         client_manager.set_active_addr(handle, Some(addr));
                         client_manager.set_alive(handle, b);
-                        ping_response.borrow_mut().insert(addr);
+                        ping_response.set(true);
                         design.heartbeat(conn.as_ref()).await;
                     }
                     ProtoEvent::Hello { commit } => {
@@ -367,7 +401,9 @@ async fn receive_loop(
                             client_manager.set_peer_enter_at(handle, true);
                         }
                     }
-                    event => tx.send((handle, event)).expect("channel closed"),
+                    event => tx
+                        .send((handle, ConnectionEvent::Message(event)))
+                        .expect("channel closed"),
                 }
             }
             // Skip undecodable datagrams without dropping the
@@ -377,28 +413,73 @@ async fn receive_loop(
             Err(e) => log::debug!("ignoring undecodable event from {addr}: {e}"),
         }
     }
-    log::warn!("recv error");
-    disconnect(&client_manager, handle, addr, &conns).await;
+    stopped.cancel();
+    if disconnect(&client_manager, handle, addr, &conn, &conns).await {
+        let _ = tx.send((handle, ConnectionEvent::Closed));
+    }
 }
 
 async fn disconnect(
     client_manager: &ClientManager,
     handle: ClientHandle,
     addr: SocketAddr,
+    conn: &Arc<dyn Conn + Send + Sync>,
     conns: &Mutex<HashMap<SocketAddr, Arc<dyn Conn + Send + Sync>>>,
-) {
+) -> bool {
+    let mut conns = conns.lock().await;
+    if !conns
+        .get(&addr)
+        .is_some_and(|current| Arc::ptr_eq(current, conn))
+    {
+        return false;
+    }
     log::warn!("client ({handle}) @ {addr} connection closed");
-    conns.lock().await.remove(&addr);
+    conns.remove(&addr);
     client_manager.set_active_addr(handle, None);
+    client_manager.set_alive(handle, false);
     client_manager.set_peer_commit(handle, None);
     client_manager.set_peer_enter_at(handle, false);
-    let active: Vec<SocketAddr> = conns.lock().await.keys().copied().collect();
+    let active: Vec<SocketAddr> = conns.keys().copied().collect();
     log::info!("active connections: {active:?}");
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn expired_connection_notifies_capture_without_more_input() {
+        let clients = ClientManager::default();
+        let handle = clients.add_client();
+        let addr = "127.0.0.1:4242".parse().unwrap();
+        clients.set_active_addr(handle, Some(addr));
+        clients.set_alive(handle, true);
+        let (conn, _peer) = webrtc_util::conn::conn_pipe::pipe();
+        let conn: Arc<dyn Conn + Send + Sync> = Arc::new(conn);
+        let conns = Rc::new(Mutex::new(HashMap::from([(addr, conn.clone())])));
+        let (tx, mut rx) = channel();
+        let stopped = CancellationToken::new();
+        stopped.cancel();
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            receive_loop(
+                clients.clone(),
+                handle,
+                addr,
+                conn,
+                conns,
+                tx,
+                Default::default(),
+                stopped,
+            ),
+        )
+        .await
+        .expect("closed connection finishes the receiver");
+        assert!(matches!(rx.recv().await, Some((id, ConnectionEvent::Closed)) if id == handle));
+        assert_eq!(clients.active_addr(handle), None);
+        assert!(!clients.alive(handle));
+    }
 
     fn peer_cert() -> Vec<u8> {
         let cert =

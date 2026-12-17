@@ -15,7 +15,7 @@ use local_channel::mpsc::{Receiver, Sender, channel};
 use tokio::task::{JoinHandle, spawn_local};
 use tokio_util::sync::CancellationToken;
 
-use crate::connect::LanMouseConnection;
+use crate::connect::{ConnectionEvent, LanMouseConnection};
 
 pub(crate) struct Capture {
     cancellation_token: CancellationToken,
@@ -379,7 +379,7 @@ impl CaptureTask {
 
                     match event {
                         // connection acknowlegded => set state to Sending
-                        ProtoEvent::Ack(_) if self.active_client == Some(handle) => {
+                        ConnectionEvent::Message(ProtoEvent::Ack(_)) if self.active_client == Some(handle) => {
                             log::info!("client {handle} acknowledged the connection!");
                             if self.state != State::Sending {
                                 self.state = State::Sending;
@@ -388,8 +388,13 @@ impl CaptureTask {
                                     .expect("channel closed");
                             }
                         }
-                        // client disconnected
-                        ProtoEvent::Leave(serial) => {
+                        ConnectionEvent::Closed if self.active_client == Some(handle) => {
+                            let pos = self.get_pos(handle);
+                            self.edge_guard.on_peer_returned(pos, Instant::now());
+                            log::info!("releasing capture: peer connection closed");
+                            self.release_capture(capture).await?;
+                        }
+                        ConnectionEvent::Message(ProtoEvent::Leave(serial)) if self.active_client == Some(handle) => {
                             log::info!("releasing capture: left remote client device region");
                             if let Some(active_handle) = self.active_client {
                                 let pos = self.get_pos(active_handle);
@@ -547,6 +552,9 @@ impl CaptureTask {
         if let Err(e) = self.conn.send(event, handle).await {
             const DUR: Duration = Duration::from_millis(500);
             debounce!(PREV_LOG, DUR, log::warn!("releasing capture: {e}"));
+            if self.state == State::Sending {
+                self.edge_guard.on_peer_returned(self.get_pos(handle), Instant::now());
+            }
             // Funnel through release_capture so the leave_hook
             // fires and active_client is cleared (without this the
             // active_client field would stay stale until the next
@@ -565,6 +573,9 @@ impl CaptureTask {
         capture: &mut InputCapture,
         fraction: Option<u16>,
     ) -> Result<(), CaptureError> {
+        let pressed_keys = capture.take_pressed_keys();
+        // Restoring the local cursor must not wait for a stalled peer.
+        capture.release_at(fraction).await?;
         // If we have an active client, notify them we're leaving
         if let Some(handle) = self.active_client.take() {
             // Surface the leave to the service layer so it can fire
@@ -585,39 +596,36 @@ impl CaptureTask {
             // but the matching up events arrive after the local tap
             // flips to passthrough and never reach the peer. The peer
             // then runs every subsequent keystroke through those held
-            // mods until its watchdog times out (1+ s) or our Leave
+            // mods until its watchdog times out or our Leave
             // arrives — and Leave can be lost over UDP/DTLS.
-            for key in capture.take_pressed_keys() {
-                let key_up = ProtoEvent::Input(Event::Keyboard(KeyboardEvent::Key {
-                    time: 0,
-                    key: key as u32,
-                    state: 0,
-                }));
-                if let Err(e) = self.conn.send(key_up, handle).await {
-                    log::warn!("failed to send key-up to client {handle}: {e}");
+            let notify_peer = async {
+                for key in pressed_keys {
+                    let key_up = ProtoEvent::Input(Event::Keyboard(KeyboardEvent::Key {
+                        time: 0,
+                        key: key as u32,
+                        state: 0,
+                    }));
+                    self.conn.send_connected(key_up, handle).await?;
                 }
-            }
-            // Reset the modifier mask too. The peer's input-emulation
-            // layer keeps a separate XKB-style modifier state that's
-            // updated by KeyboardEvent::Modifiers, distinct from the
-            // pressed_keys set drained above. Without this, an
-            // already-locked CapsLock would survive the release.
-            let mods_zero = ProtoEvent::Input(Event::Keyboard(KeyboardEvent::Modifiers {
-                depressed: 0,
-                latched: 0,
-                locked: 0,
-                group: 0,
-            }));
-            if let Err(e) = self.conn.send(mods_zero, handle).await {
-                log::warn!("failed to reset modifiers on client {handle}: {e}");
-            }
-
-            log::info!("sending Leave event to client {handle}");
-            if let Err(e) = self.conn.send(ProtoEvent::Leave(0), handle).await {
-                log::warn!("failed to send Leave to client {handle}: {e}");
+                // The peer tracks the modifier mask separately from key presses.
+                let mods_zero = ProtoEvent::Input(Event::Keyboard(KeyboardEvent::Modifiers {
+                    depressed: 0,
+                    latched: 0,
+                    locked: 0,
+                    group: 0,
+                }));
+                self.conn.send_connected(mods_zero, handle).await?;
+                self.conn.send_connected(ProtoEvent::Leave(0), handle).await
+            };
+            match tokio::time::timeout(Duration::from_millis(500), notify_peer).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => {
+                    log::debug!("could not notify peer {handle} of capture release: {error}");
+                }
+                Err(_) => log::warn!("timed out notifying peer {handle} of capture release"),
             }
         }
-        capture.release_at(fraction).await
+        Ok(())
     }
 }
 

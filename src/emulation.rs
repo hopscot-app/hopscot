@@ -153,7 +153,8 @@ struct ListenTask {
 
 impl ListenTask {
     async fn run(mut self) {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut last_response = HashMap::new();
         let mut rejected_connections = HashMap::new();
         let mut active_entries = HashMap::new();
@@ -246,7 +247,7 @@ impl ListenTask {
                 },
                 _ = interval.tick() => {
                     last_response.retain(|&addr,instant| {
-                        if instant.elapsed() > Duration::from_secs(1) {
+                        if instant.elapsed() > Duration::from_secs(2) {
                             log::warn!("releasing keys: {addr} not responding!");
                             active_entries.remove(&addr);
                             self.emulation_proxy.remove(addr);

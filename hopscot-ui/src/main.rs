@@ -86,6 +86,7 @@ struct HopscotApp {
     connection_error: Option<String>,
     page: Page,
     shown_page: Page,
+    choose_start_page: bool,
     page_changed_at: Option<Instant>,
     devices: BTreeMap<ClientHandle, Device>,
     paused_outgoing: BTreeSet<ClientHandle>,
@@ -148,7 +149,7 @@ struct HopscotApp {
 impl HopscotApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        initial_page: Page,
+        initial_page: Option<Page>,
         window_state: window_state::WindowState,
     ) -> Self {
         theme::install_fonts(&cc.egui_ctx);
@@ -177,8 +178,9 @@ impl HopscotApp {
             connected: false,
             capabilities: FrontendCapabilities::default(),
             connection_error: None,
-            page: initial_page,
-            shown_page: initial_page,
+            page: initial_page.unwrap_or(Page::Pair),
+            shown_page: initial_page.unwrap_or(Page::Pair),
+            choose_start_page: initial_page.is_none(),
             page_changed_at: None,
             devices: BTreeMap::new(),
             paused_outgoing: BTreeSet::new(),
@@ -268,6 +270,8 @@ impl HopscotApp {
             BackendMessage::Connected => {
                 self.connected = true;
                 self.connection_error = None;
+                self.layout_sync.clear();
+                self.layout_sync_in_flight.clear();
                 self.request(FrontendRequest::GetCapabilities);
             }
             BackendMessage::Disconnected => {
@@ -449,6 +453,12 @@ impl HopscotApp {
             }
             FrontendEvent::Created(handle, config, state)
             | FrontendEvent::State(handle, config, state) => {
+                if self.devices.get(&handle).is_some_and(|device| {
+                    device.config.pos != config.pos || device.config.offset != config.offset
+                }) && !self.layout_sync_in_flight.contains(&handle)
+                {
+                    self.layout_sync.remove(&handle);
+                }
                 self.devices.insert(handle, Device { config, state });
                 if self.selected.is_none() {
                     self.select_device(handle);
@@ -459,6 +469,14 @@ impl HopscotApp {
                     .into_iter()
                     .map(|(handle, config, state)| (handle, Device { config, state }))
                     .collect();
+                if std::mem::take(&mut self.choose_start_page)
+                    && self.page == Page::Pair
+                    && self.pairing_id.is_none()
+                    && !self.devices.is_empty()
+                {
+                    self.page = Page::Devices;
+                    self.shown_page = Page::Devices;
+                }
                 if self
                     .selected
                     .is_none_or(|handle| !self.devices.contains_key(&handle))
@@ -471,6 +489,8 @@ impl HopscotApp {
             }
             FrontendEvent::Deleted(handle) => {
                 self.devices.remove(&handle);
+                self.layout_sync.remove(&handle);
+                self.layout_sync_in_flight.remove(&handle);
                 self.paused_outgoing.remove(&handle);
                 if self.selected == Some(handle) {
                     self.selected = self.devices.keys().next().copied();
@@ -533,7 +553,22 @@ impl HopscotApp {
                         self.generate_pairing_code();
                     } else {
                         match result {
-                            Ok(address) => self.message = Some(format!("Paired with {address}")),
+                            Ok(address) => {
+                                let peer = self.devices.iter().find_map(|(&handle, device)| {
+                                    (device.config.port == address.port()
+                                        && (device.config.fix_ips.contains(&address.ip())
+                                            || device.state.ips.contains(&address.ip())))
+                                    .then_some(handle)
+                                });
+                                if let Some(handle) = peer {
+                                    self.select_device(handle);
+                                }
+                                self.choose_start_page = false;
+                                self.join_code.clear();
+                                self.join_digits = Default::default();
+                                self.page = Page::Devices;
+                                self.message = Some(format!("Paired with {address}"));
+                            }
                             Err(error) => self.message = Some(error),
                         }
                     }
@@ -2860,7 +2895,7 @@ fn ensure_daemon_running() {
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     let mut tray_only = false;
-    let mut initial_page = Page::Devices;
+    let mut initial_page = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--tray" => tray_only = true,
@@ -2868,14 +2903,14 @@ fn main() -> eframe::Result {
             "--settings-preview" => return workspace_preview::run_settings(),
             "--page" => {
                 if let Some(name) = args.next() {
-                    initial_page = match name.as_str() {
+                    initial_page = Some(match name.as_str() {
                         "devices" => Page::Devices,
                         "file-transfers" => Page::FileTransfers,
                         "pair" => Page::Pair,
                         "settings" => Page::Settings,
                         "diagnostics" => Page::Diagnostics,
                         _ => Page::Devices,
-                    };
+                    });
                 }
             }
             _ => {}

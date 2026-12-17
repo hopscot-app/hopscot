@@ -93,7 +93,7 @@ impl Palette {
     pub fn bg(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(11, 11, 13),
+                Color32::from_rgb(15, 17, 21),
                 Color32::from_rgb(247, 247, 248),
             )
         } else {
@@ -103,7 +103,7 @@ impl Palette {
 
     pub fn surface(self) -> Color32 {
         if self.branded {
-            self.mix(Color32::from_rgb(23, 23, 27), Color32::WHITE)
+            self.mix(Color32::from_rgb(32, 37, 46), Color32::WHITE)
         } else {
             self.mix(SURFACE, Color32::from_rgb(252, 251, 253))
         }
@@ -112,7 +112,7 @@ impl Palette {
     pub fn inset(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(16, 16, 19),
+                Color32::from_rgb(22, 25, 32),
                 Color32::from_rgb(242, 242, 244),
             )
         } else {
@@ -123,7 +123,7 @@ impl Palette {
     pub fn chrome(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(27, 27, 31),
+                Color32::from_rgb(36, 42, 52),
                 Color32::from_rgb(234, 234, 239),
             )
         } else {
@@ -134,7 +134,7 @@ impl Palette {
     pub fn sidebar(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(17, 17, 20),
+                Color32::from_rgb(20, 23, 29),
                 Color32::from_rgb(239, 239, 241),
             )
         } else {
@@ -156,7 +156,7 @@ impl Palette {
     pub fn text_dim(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(161, 161, 170),
+                Color32::from_rgb(191, 201, 215),
                 Color32::from_rgb(82, 82, 91),
             )
         } else {
@@ -167,7 +167,7 @@ impl Palette {
     pub fn text_faint(self) -> Color32 {
         if self.branded {
             self.mix(
-                Color32::from_rgb(113, 113, 122),
+                Color32::from_rgb(167, 178, 194),
                 Color32::from_rgb(113, 113, 122),
             )
         } else {
@@ -177,9 +177,44 @@ impl Palette {
 
     pub fn menu(self) -> Color32 {
         if self.branded {
-            self.mix(Color32::from_rgb(30, 30, 35), Color32::WHITE)
+            self.mix(Color32::from_rgb(45, 52, 65), Color32::WHITE)
         } else {
             self.mix(MENU, Color32::WHITE)
+        }
+    }
+
+    /// Opaque dark controls keep their contrast across cards and menus.
+    pub fn control(self, hover: f32) -> Color32 {
+        if self.branded {
+            self.mix(
+                lerp_srgb(
+                    Color32::from_rgb(57, 65, 79),
+                    Color32::from_rgb(75, 86, 103),
+                    hover,
+                ),
+                Color32::from_black_alpha((255.0 * (0.08 + 0.08 * hover)).round() as u8),
+            )
+        } else {
+            self.glass(0.08 + 0.08 * hover)
+        }
+    }
+
+    pub fn control_border(self) -> Color32 {
+        if self.branded {
+            self.mix(
+                Color32::from_rgb(111, 124, 144),
+                Color32::from_black_alpha(20),
+            )
+        } else {
+            self.glass(0.08)
+        }
+    }
+
+    pub fn field(self) -> Color32 {
+        if self.branded {
+            self.mix(Color32::from_rgb(24, 28, 36), Color32::from_black_alpha(20))
+        } else {
+            self.glass(0.08)
         }
     }
 
@@ -196,7 +231,7 @@ impl Palette {
 fn lerp_srgb(a: Color32, b: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
     let inv = 1.0 - t;
-    Color32::from_rgba_unmultiplied(
+    Color32::from_rgba_premultiplied(
         (a.r() as f32 * inv + b.r() as f32 * t).round() as u8,
         (a.g() as f32 * inv + b.g() as f32 * t).round() as u8,
         (a.b() as f32 * inv + b.b() as f32 * t).round() as u8,
@@ -427,8 +462,9 @@ pub fn install_style(ctx: &egui::Context, palette: Palette) {
         let mut visuals = egui::Visuals::dark();
         visuals.dark_mode = !palette.light;
         visuals.panel_fill = palette.bg();
-        visuals.window_fill = palette.surface();
-        visuals.extreme_bg_color = palette.glass(0.08);
+        visuals.window_fill = palette.menu();
+        visuals.window_stroke = egui::Stroke::new(1.0, palette.control_border());
+        visuals.extreme_bg_color = palette.field();
         visuals.override_text_color = Some(palette.text());
         visuals.selection.bg_fill = palette.accent.gamma_multiply(0.5 - 0.2 * palette.light_mix);
         visuals.hyperlink_color = palette.secondary_accent();
@@ -443,21 +479,24 @@ pub fn install_style(ctx: &egui::Context, palette: Palette) {
             color: Color32::from_black_alpha(shadow_alpha),
         };
         let radius = egui::CornerRadius::same(16);
-        for (widget, alpha) in [
-            (&mut visuals.widgets.inactive, 0.08),
-            (&mut visuals.widgets.hovered, 0.14),
-            (&mut visuals.widgets.active, 0.08),
-            (&mut visuals.widgets.open, 0.08),
-            (&mut visuals.widgets.noninteractive, 0.04),
+        for (widget, emphasis) in [
+            (&mut visuals.widgets.inactive, 0.0),
+            (&mut visuals.widgets.hovered, 1.0),
+            (&mut visuals.widgets.active, 1.0),
+            (&mut visuals.widgets.open, 1.0),
         ] {
-            widget.bg_fill = palette.glass(alpha);
+            widget.bg_fill = palette.control(emphasis);
             widget.weak_bg_fill = widget.bg_fill;
-            widget.bg_stroke = egui::Stroke::NONE;
+            widget.bg_stroke = egui::Stroke::new(1.0, palette.control_border());
             widget.corner_radius = radius;
             widget.fg_stroke.color = palette.text();
         }
+        visuals.widgets.noninteractive.bg_fill = palette.glass(0.04);
+        visuals.widgets.noninteractive.weak_bg_fill = palette.glass(0.04);
+        visuals.widgets.noninteractive.corner_radius = radius;
+        visuals.widgets.noninteractive.fg_stroke.color = palette.text();
         visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, palette.glass(0.08));
-        visuals.text_edit_bg_color = Some(palette.glass(0.08));
+        visuals.text_edit_bg_color = Some(palette.field());
         style.visuals = visuals;
         style.animation_time = 0.18 * 0.65;
         style
@@ -497,4 +536,32 @@ pub mod glyph {
     pub const SPARKLES: char = '\u{e412}';
     pub const CHEVRON_RIGHT: char = '\u{e06f}';
     pub const REPEAT: char = '\u{e146}';
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn luminance(color: Color32) -> f32 {
+        let linear = |channel: u8| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.04045 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    #[test]
+    fn dark_text_and_menu_controls_are_distinct() {
+        let p = Palette::hopscot(false);
+        let contrast = |text, fill| (luminance(text) + 0.05) / (luminance(fill) + 0.05);
+        assert!(contrast(p.text_dim(), p.menu()) >= 4.5);
+        assert!(contrast(p.text(), p.control(1.0)) >= 4.5);
+        assert!(luminance(p.menu()) > luminance(p.surface()));
+        assert!(luminance(p.control(0.0)) > luminance(p.menu()));
+        assert_eq!(p.glass(0.12), Color32::from_white_alpha(31));
+    }
 }

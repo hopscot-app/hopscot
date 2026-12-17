@@ -176,7 +176,7 @@ impl HopscotApp {
                     .copied()
                     .unwrap_or_default(),
                 resolution_known: self.peer_resolutions.contains_key(&handle),
-                online: device.state.alive,
+                online: self.connected && device.state.active_addr.is_some(),
                 sharing: device.state.active,
                 local_clipboard: false,
                 remote_clipboard: false,
@@ -424,8 +424,8 @@ impl HopscotApp {
             return;
         }
         self.layout_sync.remove(&handle);
-        self.layout_sync_in_flight.insert(handle);
         if self.capabilities.arrangement_sync {
+            self.layout_sync_in_flight.insert(handle);
             self.request(FrontendRequest::UpdateLayout {
                 handle,
                 pos: after.edge,
@@ -466,7 +466,7 @@ impl HopscotApp {
                     displaced: Some(_),
                 }) => ("Arrangement synced (displaced colliding peer)", true),
                 Some(lan_mouse_ipc::LayoutSyncOutcome::PeerOffline) => {
-                    ("Peer offline — saved locally only", true)
+                    ("Saved here. Could not reach the peer’s input port.", true)
                 }
                 Some(lan_mouse_ipc::LayoutSyncOutcome::TimedOut) => {
                     ("Sync timed out — saved locally only", true)
@@ -491,6 +491,15 @@ impl HopscotApp {
                     .font(theme::regular(11.5))
                     .color(p.text_dim()),
             );
+            if matches!(outcome, Some(lan_mouse_ipc::LayoutSyncOutcome::PeerOffline))
+                && let Some(device) = self.devices.get(&handle)
+            {
+                ui.label(
+                    RichText::new(format!("UDP {}", device.config.port))
+                        .font(theme::regular(11.5))
+                        .color(p.text_dim()),
+                );
+            }
             if can_retry && self.connected {
                 let button_label = match outcome {
                     Some(lan_mouse_ipc::LayoutSyncOutcome::Synced { .. }) | None => "Sync",
@@ -622,7 +631,7 @@ impl HopscotApp {
                     0.15,
                 );
                 let painter = ui.painter();
-                painter.rect_filled(rect, 9, p.glass(0.075 + 0.07 * hover));
+                painter.rect_filled(rect, 9, p.control(hover));
                 widgets::focus_ring(ui, &response, rect, 9.0, p);
                 let center = rect.left_center() + egui::vec2(16.0, 0.0);
                 if paused {
