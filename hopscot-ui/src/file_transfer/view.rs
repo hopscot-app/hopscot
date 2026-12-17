@@ -189,36 +189,12 @@ impl FileTransferUi {
         );
         ui.add_space(8.0);
         recipient(ui, icons);
-        let mut key = target.verified.map(str::to_owned).or_else(|| {
-            self.selected_fingerprint
-                .get(&target.handle)
-                .filter(|fp| target.authorized.iter().any(|(known, _)| known == *fp))
-                .cloned()
-        });
-        if key.is_none() && target.authorized.len() == 1 {
-            key = Some(target.authorized[0].0.clone());
-        }
-        if target.verified.is_none() && target.authorized.len() > 1 {
-            egui::ComboBox::from_id_salt(("transfer-identity", target.handle))
-                .selected_text(
-                    key.as_deref()
-                        .map(|fp| peer_label(fp, target.authorized))
-                        .unwrap_or_else(|| "Choose trusted identity".into()),
-                )
-                .show_ui(ui, |ui| {
-                    for (fp, name) in target.authorized {
-                        if ui
-                            .selectable_label(
-                                key.as_ref() == Some(fp),
-                                format!("{name} ({}…)", short_fp(fp)),
-                            )
-                            .clicked()
-                        {
-                            self.selected_fingerprint.insert(target.handle, fp.clone());
-                            key = Some(fp.clone());
-                        }
-                    }
-                });
+        if let Some(error) = &self.send_error {
+            ui.label(
+                RichText::new(error)
+                    .font(theme::regular(13.0))
+                    .color(failure(p)),
+            );
         }
         ui.add_space(10.0);
 
@@ -378,38 +354,45 @@ impl FileTransferUi {
                     .color(p.text_dim()),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let address = target.peer_addr.filter(|a| a.is_ipv4() && a.port() != 0);
-                let ready = target.capable
-                    && target.connected
-                    && target.reachable
-                    && address.is_some()
-                    && key.is_some()
-                    && self.pending.is_none()
-                    && !self
-                        .transfers
-                        .iter()
-                        .any(|row| Filter::Sending.matches(row))
-                    && !self.staged_paths.is_empty();
+                let recipient = self.send_recipient(target);
                 if ui
-                    .add_enabled_ui(ready, |ui| {
+                    .add_enabled_ui(recipient.is_some(), |ui| {
                         icons.pill_svg(ui, "Send files", transfer_icon!("send-button"), true, p)
                     })
                     .inner
                     .on_disabled_hover_text(
-                        "Choose a reachable paired device and add files or folders.",
+                        "Choose a code-paired device and add files or folders.",
                     )
                     .clicked()
-                    && let (Some(address), Some(fingerprint)) = (address, key)
+                    && let Some((address, fingerprint)) = recipient
                 {
                     command = Some(TransferCommand::Send {
                         address,
-                        fingerprint,
+                        fingerprint: fingerprint.to_owned(),
                         paths: self.staged_paths.clone(),
                     });
                 }
             });
         });
         command
+    }
+
+    pub(super) fn send_recipient<'a>(
+        &self,
+        target: &FileTransferTarget<'a>,
+    ) -> Option<(SocketAddr, &'a str)> {
+        if !target.capable
+            || !target.connected
+            || self.pending.is_some()
+            || self.staged_paths.is_empty()
+            || self.transfers.iter().any(|row| Filter::Sending.matches(row))
+        {
+            return None;
+        }
+        target
+            .peer_addr
+            .filter(|addr| addr.is_ipv4() && addr.port() != 0)
+            .zip(target.verified)
     }
 
     fn receive(

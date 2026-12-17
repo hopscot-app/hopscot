@@ -10,14 +10,10 @@ use std::{
 mod view;
 pub(crate) use view::SHARE_ICON;
 
-use lan_mouse_ipc::{
-    ClientHandle, TransferCommand, TransferReceiverState, TransferState, TransferStatus,
-};
+use lan_mouse_ipc::{TransferCommand, TransferReceiverState, TransferState, TransferStatus};
 
 pub struct FileTransferTarget<'a> {
-    pub handle: ClientHandle,
     pub peer_addr: Option<SocketAddr>,
-    pub reachable: bool,
     pub verified: Option<&'a str>,
     pub authorized: &'a [(String, String)],
     pub listen_port: u16,
@@ -25,12 +21,18 @@ pub struct FileTransferTarget<'a> {
     pub capable: bool,
 }
 
+impl FileTransferTarget<'_> {
+    pub fn address_for(device: &crate::Device) -> Option<SocketAddr> {
+        crate::HopscotApp::peer_addr(device)
+            .map(|address| SocketAddr::new(address.ip(), device.config.port))
+    }
+}
+
 pub struct FileTransferUi {
     receiver: TransferReceiverState,
     transfers: Vec<TransferStatus>,
     receive_dir_input: String,
     staged_paths: Vec<PathBuf>,
-    selected_fingerprint: BTreeMap<ClientHandle, String>,
     receiving_tab: bool,
     filter: view::Filter,
     pending: Option<TransferCommand>,
@@ -40,6 +42,7 @@ pub struct FileTransferUi {
     folder_scan: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Option<(u64, usize)>)>>>,
     dropped_scan: Option<std::sync::mpsc::Receiver<Vec<(PathBuf, Result<(bool, u64), String>)>>>,
     error: Option<String>,
+    send_error: Option<String>,
 }
 
 impl Default for FileTransferUi {
@@ -49,7 +52,6 @@ impl Default for FileTransferUi {
             transfers: Vec::new(),
             receive_dir_input: default_downloads_dir(),
             staged_paths: Vec::new(),
-            selected_fingerprint: BTreeMap::new(),
             receiving_tab: false,
             filter: view::Filter::All,
             pending: None,
@@ -59,6 +61,7 @@ impl Default for FileTransferUi {
             folder_scan: None,
             dropped_scan: None,
             error: None,
+            send_error: None,
         }
     }
 }
@@ -69,6 +72,7 @@ impl FileTransferUi {
         self.transfers.clear();
         self.pending = None;
         self.error = None;
+        self.send_error = None;
     }
 
     #[cfg(test)]
@@ -97,6 +101,15 @@ impl FileTransferUi {
         transfers: Vec<TransferStatus>,
     ) {
         let changed = self.receiver != receiver || self.transfers != transfers;
+        if let Some(detail) = transfers.iter().find_map(|row| {
+            (row.state == TransferState::Failed
+                && row.local.as_ref().is_some_and(|local| !local.incoming)
+                && !self.transfers.contains(row))
+            .then_some(row.detail.as_ref())
+            .flatten()
+        }) {
+            self.send_error = Some(detail.clone());
+        }
         if receiver.enabled
             && let Some(dir) = &receiver.directory
         {
@@ -114,13 +127,15 @@ impl FileTransferUi {
         match result {
             Ok(transfers) => {
                 if let Some(TransferCommand::Send { paths, .. }) = pending {
+                    // The send reply can arrive after a newer TransferUpdated event.
                     self.staged_paths.retain(|path| !paths.contains(path));
                     for path in paths {
                         self.staged_details.remove(&path);
                         self.folder_sizes.remove(&path);
                     }
+                } else {
+                    self.transfers = transfers;
                 }
-                self.transfers = transfers;
                 self.error = None;
             }
             Err(err) => {
@@ -134,6 +149,9 @@ impl FileTransferUi {
             return false;
         }
         self.error = None;
+        if matches!(command, TransferCommand::Send { .. }) {
+            self.send_error = None;
+        }
         self.pending = Some(command.clone());
         true
     }
@@ -598,6 +616,77 @@ mod tests {
         ui.stage_path(added_later.clone()).unwrap();
         ui.handle_command_result(Ok(Vec::new()));
         assert_eq!(ui.staged_paths(), &[added_later]);
+    }
+
+    #[test]
+    fn sends_to_a_code_paired_recipient_without_input_liveness() {
+        let address: SocketAddr = "192.0.2.10:4242".parse().unwrap();
+        let device = crate::Device {
+            config: lan_mouse_ipc::ClientConfig {
+                fix_ips: vec![address.ip()],
+                port: address.port(),
+                ..Default::default()
+            },
+            state: lan_mouse_ipc::ClientState {
+                alive: false,
+                ..Default::default()
+            },
+        };
+        let mut target = FileTransferTarget {
+            peer_addr: FileTransferTarget::address_for(&device),
+            verified: Some("code-paired-fingerprint"),
+            authorized: &[],
+            listen_port: 4242,
+            connected: true,
+            capable: true,
+        };
+        let mut ui = FileTransferUi::default();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        ui.stage_path(file.path().to_owned()).unwrap();
+        assert_eq!(
+            ui.send_recipient(&target),
+            Some((address, "code-paired-fingerprint"))
+        );
+        target.verified = None;
+        assert_eq!(ui.send_recipient(&target), None);
+    }
+
+    #[test]
+    fn reports_connection_failure_even_if_the_send_reply_arrives_late() {
+        let mut ui = FileTransferUi::default();
+        let command = TransferCommand::Send {
+            fingerprint: "peer".into(),
+            address: "192.0.2.10:4242".parse().unwrap(),
+            paths: Vec::new(),
+        };
+        let waiting = TransferStatus {
+            id: "send".into(),
+            peer: "peer".into(),
+            state: TransferState::Waiting,
+            total: 0,
+            received: 0,
+            files: 0,
+            names: Vec::new(),
+            detail: None,
+            local: Some(lan_mouse_ipc::LocalTransferInfo {
+                incoming: false,
+                peer_ip: None,
+                local_path: None,
+                completed_at: None,
+            }),
+        };
+        let failed = TransferStatus {
+            state: TransferState::Failed,
+            detail: Some("could not connect to transfer port".into()),
+            ..waiting.clone()
+        };
+        assert!(ui.begin_command(&command));
+        ui.apply_update(TransferReceiverState::default(), vec![failed.clone()]);
+        ui.handle_command_result(Ok(vec![waiting]));
+        assert_eq!(ui.send_error.as_deref(), failed.detail.as_deref());
+        assert_eq!(ui.transfers(), &[failed]);
+        assert!(ui.begin_command(&command));
+        assert_eq!(ui.send_error, None);
     }
 
     #[test]

@@ -635,16 +635,13 @@ impl HopscotApp {
             && self
                 .live_devices
                 .trust_polled_at
-                .is_none_or(|(previous, _)| previous != handle)
+                .is_none_or(|(previous, at)| previous != handle || at.elapsed() > ACK_TIMEOUT)
         {
             self.live_devices.trust_polled_at = Some((handle, Instant::now()));
             self.request(FrontendRequest::GetClipboardTrust(handle));
         }
         let device = self.devices.get(&handle);
-        let peer_addr = device
-            .and_then(Self::peer_addr)
-            .zip(device)
-            .map(|(address, device)| std::net::SocketAddr::new(address.ip(), device.config.port));
+        let peer_addr = device.and_then(FileTransferTarget::address_for);
         let name = |device: &crate::Device| {
             self.live_devices
                 .nicknames
@@ -659,9 +656,7 @@ impl HopscotApp {
         let command = self.file_transfer.show(
             ui,
             FileTransferTarget {
-                handle,
                 peer_addr,
-                reachable: device.is_some_and(|device| device.state.alive),
                 verified: self
                     .live_devices
                     .clipboard_trust
@@ -704,12 +699,7 @@ impl HopscotApp {
                                 let address = Self::peer_addr(device)
                                     .map(|addr| addr.ip().to_string())
                                     .unwrap_or_else(|| "No address".into());
-                                let status = if device.state.alive {
-                                    ""
-                                } else {
-                                    " · Offline"
-                                };
-                                let text = format!("{name} · {address}{status}");
+                                let text = format!("{name} · {address}");
                                 let kind = super::icons::IconKind::from_os_label(&name);
                                 if super::picker_row(
                                     ui,
@@ -728,13 +718,8 @@ impl HopscotApp {
                         });
                 });
                 if let Some(address) = peer_addr {
-                    let availability = if device.is_some_and(|device| device.state.alive) {
-                        "Reachable"
-                    } else {
-                        "Offline"
-                    };
                     ui.label(
-                        RichText::new(format!("{address} · {availability}"))
+                        RichText::new(address.to_string())
                             .font(theme::regular(12.0))
                             .color(p.text_dim()),
                     );
