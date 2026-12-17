@@ -299,6 +299,28 @@ pub fn pill(
     primary: bool,
     palette: Palette,
 ) -> Response {
+    pill_with_hover(ui, label, glyph, primary, palette, None)
+}
+
+pub fn destructive_pill(ui: &mut Ui, label: &str, glyph: char, palette: Palette) -> Response {
+    pill_with_hover(
+        ui,
+        label,
+        Some(glyph),
+        false,
+        palette,
+        Some(Color32::from_rgb(175, 37, 47)),
+    )
+}
+
+fn pill_with_hover(
+    ui: &mut Ui,
+    label: &str,
+    glyph: Option<char>,
+    primary: bool,
+    palette: Palette,
+    hover_fill: Option<Color32>,
+) -> Response {
     let text = ui.painter().layout_no_wrap(
         label.to_owned(),
         theme::semibold(14.0),
@@ -319,6 +341,9 @@ pub fn pill(
     } else {
         palette.text()
     };
+    let (fill, fg) = hover_fill.map_or((fill, fg), |color| {
+        (lerp(fill, color, hover), lerp(fg, on_fill(color), hover))
+    });
     let shrink = if response.is_pointer_button_down_on() {
         0.8
     } else {
@@ -342,7 +367,7 @@ pub fn pill(
     }
     ui.painter()
         .galley(pos2(x, drawn.center().y - text.size().y / 2.0), text, fg);
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     response
 }
 

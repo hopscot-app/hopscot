@@ -727,57 +727,73 @@ impl HopscotApp {
             .into_iter()
             .filter(|offer| !self.deferred_file_offers.contains(&offer.id))
             .collect();
-        if offers.is_empty() {
+        let selection = egui::Id::unique("incoming-file-offer-selection");
+        let Some(offer) = ctx.data_mut(|data| {
+            let selected = data.remove_temp::<String>(selection);
+            let offer = offers
+                .iter()
+                .copied()
+                .find(|offer| selected.as_ref() == Some(&offer.id))
+                .or_else(|| offers.first().copied())?;
+            data.insert_temp(selection, offer.id.clone());
+            Some(offer)
+        }) else {
             return;
-        }
+        };
+
         let p = self.palette;
         let mut command = None;
         let modal = widgets::dialog("incoming-file-offers", p).show(ctx, |ui| {
             ui.set_width(420.0_f32.min((ctx.content_rect().width() - 60.0).max(0.0)));
-            ui.heading(if offers.len() == 1 {
-                "Incoming file offer"
-            } else {
-                "Incoming file offers"
-            });
+            ui.heading("Incoming file offer");
+            let sender = file_transfer::peer_label(&offer.peer, &self.authorized);
+            ui.label(RichText::new(format!("From {sender}")).color(p.text_dim()));
+            ui.add_space(8.0);
+            Frame::new()
+                .fill(p.inset())
+                .corner_radius(10)
+                .inner_margin(12)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    for name in offer.names.iter().take(3) {
+                        ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
+                            .on_hover_text(name);
+                    }
+                    let unit = if offer.files == 1 { "file" } else { "files" };
+                    let total = file_transfer::format_bytes(offer.total);
+                    ui.label(
+                        RichText::new(format!("{} {unit} · {total}", offer.files))
+                            .color(p.text_dim()),
+                    );
+                });
+            if offers.len() > 1 {
+                ui.label(
+                    RichText::new(format!("{} more pending", offers.len() - 1)).color(p.text_dim()),
+                );
+            }
             if let Some(error) = self.file_transfer.error() {
                 ui.label(RichText::new(error).color(ui.visuals().error_fg_color));
             }
-            egui::ScrollArea::vertical()
-                .max_height(ctx.content_rect().height() * 0.45)
-                .show(ui, |ui| {
-                    for (index, offer) in offers.iter().enumerate() {
-                        if index > 0 {
-                            widgets::separator(ui, p);
-                        }
-                        ui.push_id(&offer.id, |ui| {
-                            let peer = file_transfer::peer_label(&offer.peer, &self.authorized);
-                            ui.label(RichText::new(peer).strong());
-                            ui.label(file_transfer::transfer_summary(offer));
-                            ui.add_enabled_ui(!self.file_transfer.command_pending(), |ui| {
-                                ui.horizontal_wrapped(|ui| {
-                                    if widgets::pill(ui, "Decline", Some(theme::glyph::X), false, p)
-                                        .clicked()
-                                    {
-                                        command = Some(TransferCommand::Decline {
-                                            id: offer.id.clone(),
-                                        });
-                                    }
-                                    if widgets::pill(ui, "Accept", Some(theme::glyph::CHECK), true, p)
-                                        .clicked()
-                                    {
-                                        command = Some(TransferCommand::Accept {
-                                            id: offer.id.clone(),
-                                        });
-                                    }
-                                });
-                            });
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if widgets::pill(ui, "Review later", None, false, p).clicked() {
+                    ui.close();
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.push_id(&offer.id, |ui| {
+                        ui.add_enabled_ui(!self.file_transfer.command_pending(), |ui| {
+                            if widgets::pill(ui, "Accept", Some(theme::glyph::CHECK), true, p)
+                                .clicked()
+                            {
+                                command = Some(TransferCommand::Accept { id: offer.id.clone() });
+                            }
+                            if widgets::destructive_pill(ui, "Decline", theme::glyph::X, p).clicked() {
+                                command = Some(TransferCommand::Decline { id: offer.id.clone() });
+                            }
                         });
-                    }
+                    });
                 });
-            ui.add_space(8.0);
-            if ui.button("Review later").clicked() {
-                ui.close();
-            }
+            });
         });
         if modal.should_close() {
             self.deferred_file_offers
