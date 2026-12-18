@@ -109,6 +109,7 @@ struct HopscotApp {
     copied_fp_until: Option<Instant>,
     authorized: Vec<(String, String)>,
     pair_code: Option<PairCode>,
+    pairing_hosts: Vec<SocketAddr>,
     pairing_id: Option<u64>,
     pairing_reply_by: Option<Instant>,
     pending_host_regenerate: Option<u64>,
@@ -203,6 +204,7 @@ impl HopscotApp {
             copied_fp_until: None,
             authorized: Vec::new(),
             pair_code: None,
+            pairing_hosts: Vec::new(),
             pairing_id: None,
             pairing_reply_by: None,
             pending_host_regenerate: None,
@@ -302,6 +304,7 @@ impl HopscotApp {
                 self.pending_host_regenerate = None;
                 self.pairing_reply_by = None;
                 self.pair_code = None;
+                self.pairing_hosts.clear();
                 self.connection_error.get_or_insert_with(|| {
                     "Lost connection to the local Hopscot service. Reconnecting…".into()
                 });
@@ -334,6 +337,7 @@ impl HopscotApp {
                 self.pending_host_regenerate = None;
                 self.pairing_reply_by = None;
                 self.pair_code = None;
+                self.pairing_hosts.clear();
                 self.connection_error = Some(format!("Local Hopscot service: {error}"));
             }
             BackendMessage::Event(event) => self.handle_event(event, ctx),
@@ -523,6 +527,7 @@ impl HopscotApp {
                 self.authorized = keys.into_iter().collect();
                 self.authorized.sort_by(|a, b| a.0.cmp(&b.0));
             }
+            FrontendEvent::PairingHosts(hosts) => self.pairing_hosts = hosts,
             FrontendEvent::PairingCode {
                 id,
                 code,
@@ -1038,26 +1043,25 @@ impl HopscotApp {
             );
             ui.add_space(6.0);
 
-            let (display_ip, extra_ips): (String, Vec<String>) = if let Some((code, _)) =
-                active_code
-            {
-                let all: Vec<String> = code
-                    .ips
-                    .iter()
-                    .map(|ip| SocketAddr::new(*ip, code.port).to_string())
-                    .collect();
-                let primary = all
-                    .get(self.selected_host_ip)
-                    .or_else(|| all.first())
-                    .cloned()
-                    .unwrap_or_else(|| format!("0.0.0.0:{}", code.port));
-                (primary, all)
-            } else {
-                let ip = local_lan_ip()
-                    .map(|ip| format!("{ip}:{}", lan_mouse_ipc::DEFAULT_PAIRING_PORT))
-                    .unwrap_or_else(|| format!("0.0.0.0:{}", lan_mouse_ipc::DEFAULT_PAIRING_PORT));
-                (ip, Vec::new())
-            };
+            let (display_ip, extra_ips): (String, Vec<String>) =
+                if let Some((code, _)) = active_code {
+                    let all: Vec<String> = code
+                        .ips
+                        .iter()
+                        .map(|ip| SocketAddr::new(*ip, code.port).to_string())
+                        .collect();
+                    let primary = all
+                        .get(self.selected_host_ip)
+                        .or_else(|| all.first())
+                        .cloned()
+                        .unwrap_or_else(|| "Waiting for a local IP address".into());
+                    (primary, all)
+                } else {
+                    let ip = local_lan_ip()
+                        .map(|ip| format!("{ip}:{}", lan_mouse_ipc::DEFAULT_PAIRING_PORT))
+                        .unwrap_or_else(|| "Generate code to see local addresses".into());
+                    (ip, Vec::new())
+                };
 
             Frame::new()
                 .fill(p.inset())
@@ -1250,7 +1254,7 @@ impl HopscotApp {
     fn pair_join_card(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         let note = if self.connected {
-            "Both computers must be on the same local network."
+            "Connect both computers by Ethernet or the same Wi-Fi network."
         } else {
             "Start the local Hopscot service to connect."
         };
@@ -1307,6 +1311,26 @@ impl HopscotApp {
                     .font(theme::regular(11.5))
                     .color(p.text_dim()),
             );
+            if !self.pairing_hosts.is_empty() {
+                egui::ComboBox::from_id_salt("discovered-pairing-host")
+                    .selected_text("Nearby computers accepting a code")
+                    .show_ui(ui, |ui| {
+                        for addr in &self.pairing_hosts {
+                            let label = if matches!(addr.ip(), IpAddr::V4(ip) if ip.is_link_local())
+                            {
+                                format!("{addr} · Direct link")
+                            } else {
+                                addr.to_string()
+                            };
+                            if ui
+                                .selectable_label(self.join_address == addr.to_string(), label)
+                                .clicked()
+                            {
+                                self.join_address = addr.to_string();
+                            }
+                        }
+                    });
+            }
             ui.add_space(6.0);
             let host_id = egui::Id::unique("pair-join-host");
             let host_focused = ui.ctx().memory(|m| m.has_focus(host_id));

@@ -27,6 +27,7 @@ Hopscot is Revanth Roshan’s Rust software KVM for controlling multiple compute
 - **Encryption & pairing**. Input traffic uses WebRTC.rs DTLS over UDP with pinned SHA-256 certificate fingerprints. Code pairing uses a 6-digit code with a two-minute expiry. File transfers use a separate TLS connection.
 - **Clipboard sync**: Opt-in per paired peer, plain-text up to 64 KiB, synced immediately while active.
 - **File transfer**: Peer-to-peer file and folder transfers with explicit receiver offer/accept/decline/cancel and progress tracking.
+- **Direct Ethernet and reconnection**: Pair over a direct cable or Wi-Fi, discover address changes with DNS-SD, prefer IPv4 link-local connections, and return control locally when a connection fails. See [direct Ethernet setup](docs/SETUP.md#direct-ethernet).
 
 ## Install Hopscot
 
@@ -35,13 +36,13 @@ Hopscot is Revanth Roshan’s Rust software KVM for controlling multiple compute
 **Linux x64 or ARM64:** Run the installer as your desktop user. It downloads a prebuilt package and checks its SHA-256 checksum before installing.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/dev/scripts/install-linux.sh | bash -s -- --from-release
+curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/main/scripts/install-linux.sh | bash -s -- --from-release
 ```
 
 To install a prerelease, pass its GitHub release tag in place of `--from-release`.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/dev/scripts/install-linux.sh | bash -s -- --tag=RELEASE_TAG
+curl -fsSL https://raw.githubusercontent.com/revanthlol/hopscot/main/scripts/install-linux.sh | bash -s -- --tag=RELEASE_TAG
 ```
 
 Open **Hopscot** from your app menu. To uninstall, run the same script with `--uninstall`. It closes Hopscot, stops its daemon, and preserves your pairing and preferences.

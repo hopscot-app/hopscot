@@ -368,7 +368,7 @@ pub(crate) fn lan_addresses() -> Vec<IpAddr> {
         .map(|interface| interface.ip())
         .filter(|ip| ip.is_ipv4() && !ip.is_loopback())
         .collect();
-    addresses.sort_unstable();
+    addresses.sort_unstable_by_key(|ip| (!matches!(ip, IpAddr::V4(ip) if ip.is_link_local()), *ip));
     addresses.dedup();
     addresses
 }

@@ -88,6 +88,7 @@ impl Capture {
         let cancellation_token = CancellationToken::new();
         let capture_task = CaptureTask {
             active_client: None,
+            ack_deadline: None,
             entry_fraction: None,
             landing_fraction: None,
             backend,
@@ -240,6 +241,7 @@ impl EdgeGuard {
 
 struct CaptureTask {
     active_client: Option<CaptureHandle>,
+    ack_deadline: Option<tokio::time::Instant>,
     entry_fraction: Option<u16>,
     landing_fraction: Option<u16>,
     backend: Option<input_capture::Backend>,
@@ -362,8 +364,25 @@ impl CaptureTask {
         &mut self,
         capture: &mut InputCapture,
     ) -> Result<(), InputCaptureError> {
+        let mut reconnect = tokio::time::interval(Duration::from_secs(2));
+        reconnect.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
+                _ = reconnect.tick(), if self.active_client.is_none() => {
+                    for &(handle, _, kind) in &self.captures {
+                        if kind != CaptureType::EnterOnly { self.conn.warm_connection(handle).await; }
+                    }
+                }
+                _ = async {
+                    if let Some(deadline) = self.ack_deadline { tokio::time::sleep_until(deadline).await; }
+                    else { std::future::pending::<()>().await; }
+                } => {
+                    if let Some(handle) = self.active_client {
+                        self.edge_guard.on_peer_returned(self.get_pos(handle), Instant::now());
+                        log::warn!("releasing capture: peer did not acknowledge entry");
+                        self.release_capture(capture).await?;
+                    }
+                },
                 event = capture.next() => match event {
                     Some(event) => self.handle_capture_event(capture, event?).await?,
                     None => return Ok(()),
@@ -382,6 +401,7 @@ impl CaptureTask {
                         ConnectionEvent::Message(ProtoEvent::Ack(_)) if self.active_client == Some(handle) => {
                             log::info!("client {handle} acknowledged the connection!");
                             if self.state != State::Sending {
+                                self.ack_deadline = None;
                                 self.state = State::Sending;
                                 self.event_tx
                                     .send(ICaptureEvent::ClientCrossed(self.get_pos(handle), self.entry_fraction))
@@ -436,6 +456,7 @@ impl CaptureTask {
                         if self.active_client == Some(h) {
                             self.release_capture(capture).await?;
                         }
+                        self.conn.close_connection(h).await;
                         self.remove_capture(h);
                         capture.destroy(h).await?;
                     }
@@ -520,6 +541,7 @@ impl CaptureTask {
         // activated a new client
         if is_begin && Some(handle) != self.active_client {
             self.state = State::WaitingForAck;
+            self.ack_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(2));
             self.active_client.replace(handle);
             self.entry_fraction = fraction;
             self.landing_fraction = self
@@ -575,7 +597,8 @@ impl CaptureTask {
     ) -> Result<(), CaptureError> {
         let pressed_keys = capture.take_pressed_keys();
         // Restoring the local cursor must not wait for a stalled peer.
-        capture.release_at(fraction).await?;
+        let local_release = capture.release_at(fraction).await;
+        self.ack_deadline = None;
         // If we have an active client, notify them we're leaving
         if let Some(handle) = self.active_client.take() {
             // Surface the leave to the service layer so it can fire
@@ -624,8 +647,14 @@ impl CaptureTask {
                 }
                 Err(_) => log::warn!("timed out notifying peer {handle} of capture release"),
             }
+            // Stop heartbeats on the old session even if Leave was lost.
+            // The receiver watchdog then releases any keys/buttons still held.
+            self.conn.close_connection(handle).await;
+            if local_release.is_ok() {
+                self.conn.ensure_connection(handle).await;
+            }
         }
-        Ok(())
+        local_release
     }
 }
 

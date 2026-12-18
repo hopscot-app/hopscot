@@ -6,6 +6,7 @@ pub mod config;
 mod connect;
 mod crypto;
 mod design_sync;
+mod discovery;
 mod display;
 mod dns;
 mod emulation;

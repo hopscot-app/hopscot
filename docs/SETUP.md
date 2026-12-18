@@ -2,7 +2,7 @@
 
 For the Windows setup executable and the Linux curl installer, see [Install Hopscot](../README.md#install-hopscot). The instructions below cover the source build.
 
-Use the consolidated `hopscot-dev` branch for development. The daemon and CLI
+Use the consolidated `dev` branch for development. The daemon and CLI
 are built from the root workspace. The optional product GUI is a separate app
 that connects to the local daemon.
 
@@ -49,6 +49,17 @@ the sender gets its cursor back and the receiver releases the held inputs. After
 reconnecting, verify that control stays local until the next intentional crossing.
 See [hardware validation](testing/hardware-2026-12-13.md) for the tested matrix and
 [the roadmap](plans/2026-12-13-hopscot-product-roadmap.md) for open scenarios.
+
+## Direct Ethernet
+
+1. Connect the computers with an Ethernet cable. Hopscot needs usable IPv4 addresses on both ends. Windows can assign an automatic private address in `169.254.0.0/16` without a DHCP server. On KDE with NetworkManager, select the Ethernet connection's **IPv4 → Link-Local Only** method if it does not acquire a link-local address automatically. Alternatively, assign compatible static IPv4 addresses, such as `10.77.0.1/24` and `10.77.0.2/24`, with no gateway.
+2. Open Hopscot and generate a pairing code on one computer. On the other, choose the advertised address in the nearby-computers dropdown and enter the code. The host's IP and port can also be entered manually. A code never appears in discovery advertisements.
+3. Ensure the firewall allows the Hopscot daemon on the connected local network. Default ports are UDP 4242 (input and control), UDP 4243 (pairing), TCP 4242 (files), and UDP 5353 (multicast DNS discovery). If multicast is unavailable, manual address pairing remains usable.
+4. Keep both computers paired and intentionally cross an edge. If the cable is removed mid-session, Hopscot releases the capture and tries the remaining known addresses. When link-local discovery becomes available again, it prefers that route while local control is idle. Existing certificates and pairing settings stay in place.
+
+The link-local address preference applies to IPv4 link-local paths. Static Ethernet and Wi-Fi addresses can both be tried, but Hopscot does not identify all physical interface types or reconfigure the system's network connections. File uploads that fail after an offer has been sent must be retried. Layout changes that fail to reach the peer retry while the daemon remains running.
+
+For addressing background, see [RFC 3927](https://www.rfc-editor.org/rfc/rfc3927) and the [NetworkManager IPv4 settings](https://networkmanager.dev/docs/api/latest/settings-ipv4.html).
 
 ## Optional GUI
 

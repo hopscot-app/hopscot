@@ -185,7 +185,7 @@ impl Default for ClientConfig {
 
 pub type ClientHandle = u64;
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientState {
     /// events should be sent to and received from the client
     pub active: bool,
@@ -421,6 +421,7 @@ pub enum FrontendEvent {
         port: u16,
         seconds: u64,
     },
+    PairingHosts(Vec<SocketAddr>),
     PairingFinished {
         id: u64,
         result: Result<SocketAddr, String>,

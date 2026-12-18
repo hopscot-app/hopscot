@@ -169,6 +169,7 @@ impl FileTransfer {
         &self,
         command: TransferCommand,
         port: u16,
+        mut addresses: Vec<SocketAddr>,
     ) -> Result<Vec<Status>, String> {
         if !cfg!(any(target_os = "linux", windows)) {
             return Err("file transfer is supported on Linux and Windows".into());
@@ -181,7 +182,13 @@ impl FileTransfer {
                 address,
                 paths,
             } => {
-                self.start_send(fingerprint.to_ascii_lowercase(), address, paths)?;
+                if !address.is_ipv4() || address.port() == 0 {
+                    return Err("provide a valid IPv4 transfer address:port".into());
+                }
+                if !addresses.contains(&address) {
+                    addresses.push(address);
+                }
+                self.start_send(fingerprint.to_ascii_lowercase(), addresses, paths)?;
             }
             TransferCommand::Accept { id } => self.accept(&id).await?,
             TransferCommand::Decline { id } => self.set_decision(&id, State::Declined)?,
@@ -550,10 +557,15 @@ impl FileTransfer {
     fn start_send(
         &self,
         peer: String,
-        address: SocketAddr,
+        addresses: Vec<SocketAddr>,
         paths: Vec<PathBuf>,
     ) -> Result<(), String> {
-        if !self.is_paired(&peer) || !address.is_ipv4() || address.port() == 0 {
+        if !self.is_paired(&peer)
+            || addresses.is_empty()
+            || addresses
+                .iter()
+                .any(|addr| !addr.is_ipv4() || addr.port() == 0)
+        {
             return Err(
                 "provide the fingerprint and IPv4 address:port of a code-paired peer".into(),
             );
@@ -580,7 +592,7 @@ impl FileTransfer {
             }
             let mut status = new_status(id.clone(), peer.clone(), State::Waiting);
             let local = status.local.as_mut().expect("local outgoing transfer");
-            local.peer_ip = Some(address.ip());
+            local.peer_ip = Some(addresses[0].ip());
             local.local_path = paths.first().cloned();
             inner.outgoing = Some(Outgoing {
                 status,
@@ -590,7 +602,7 @@ impl FileTransfer {
         self.notify();
         let service = self.clone();
         tokio::spawn(async move {
-            let result = http::send_files(&service, &id, &peer, address, paths, stop).await;
+            let result = http::send_files(&service, &id, &peer, addresses, paths, stop).await;
             if let Err(message) = result {
                 service.update_outgoing(&id, |status| {
                     if !terminal(&status.state) {

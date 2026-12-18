@@ -64,6 +64,7 @@ type TransferReply = (u64, Result<Vec<lan_mouse_ipc::TransferStatus>, String>);
 enum OutboundControlReply {
     LayoutSync {
         handle: ClientHandle,
+        revision: u64,
         outcome: lan_mouse_ipc::LayoutSyncOutcome,
     },
     CrossingPush {
@@ -76,6 +77,15 @@ enum OutboundControlReply {
     },
 }
 
+struct PendingLayout {
+    fingerprint: String,
+    edge: Position,
+    offset: f32,
+    revision: u64,
+    retry_at: Instant,
+    failed_once: bool,
+}
+
 pub struct Service {
     file_transfer: crate::file_transfer::FileTransfer,
     transfer_updates: tokio::sync::watch::Receiver<u64>,
@@ -85,6 +95,9 @@ pub struct Service {
     control_rx: tokio::sync::mpsc::UnboundedReceiver<crate::peer_control::InboundControl>,
     control_reply_tx: tokio::sync::mpsc::UnboundedSender<OutboundControlReply>,
     control_reply_rx: tokio::sync::mpsc::UnboundedReceiver<OutboundControlReply>,
+    pending_layouts: HashMap<ClientHandle, PendingLayout>,
+    layouts_in_flight: HashSet<ClientHandle>,
+    layout_revision: u64,
     crossing_transfer: HashMap<String, (lan_mouse_ipc::CrossingTransferState, Option<String>)>,
     crossing_selected_handle: Option<ClientHandle>,
     local_gui_screen_size: Option<(u32, u32)>,
@@ -97,6 +110,9 @@ pub struct Service {
     emulation: Emulation,
     /// dns resolver
     resolver: DnsResolver,
+    discovery: Option<crate::discovery::Discovery>,
+    pairing_hosts: Vec<SocketAddr>,
+    network_states: HashMap<ClientHandle, ClientState>,
     /// frontend listener
     frontend_listener: AsyncFrontendListener,
     /// authorized public key sha256 fingerprints
@@ -191,6 +207,13 @@ impl Service {
 
         // create dns resolver
         let resolver = DnsResolver::new()?;
+        let discovery = match crate::discovery::Discovery::new(public_key_fingerprint.clone()) {
+            Ok(discovery) => Some(discovery),
+            Err(error) => {
+                log::warn!("LAN discovery unavailable: {error}");
+                None
+            }
+        };
 
         let port = config.port();
         let (pairing_tx, pairing_rx) = channel();
@@ -206,6 +229,9 @@ impl Service {
             control_rx,
             control_reply_tx,
             control_reply_rx,
+            pending_layouts: HashMap::new(),
+            layouts_in_flight: HashSet::new(),
+            layout_revision: 0,
             crossing_transfer: HashMap::new(),
             crossing_selected_handle: None,
             local_gui_screen_size: None,
@@ -215,6 +241,9 @@ impl Service {
             emulation,
             frontend_listener,
             resolver,
+            discovery,
+            pairing_hosts: Vec::new(),
+            network_states: HashMap::new(),
             authorized_keys,
             public_key_fingerprint,
             certificate: cert,
@@ -256,8 +285,12 @@ impl Service {
         let clipboard_worker = clipboard.run(self.certificate.clone());
         tokio::pin!(clipboard_worker);
         self.transfer_updates.borrow_and_update();
+        self.refresh_network();
+        let mut network_tick = tokio::time::interval(Duration::from_secs(2));
+        network_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
+                _ = network_tick.tick() => self.refresh_network(),
                 _ = &mut clipboard_worker => unreachable!("clipboard driver exited"),
                 request = self.frontend_listener.next() => self.handle_frontend_request(request).await,
                 Some((client, result)) = self.transfer_reply_rx.recv() => {
@@ -321,6 +354,23 @@ impl Service {
             FrontendRequest::FileTransfer(command) => {
                 if let Some(client) = client {
                     if let Ok(permit) = self.transfer_jobs.clone().try_acquire_owned() {
+                        let addresses = match &command {
+                            lan_mouse_ipc::TransferCommand::Send {
+                                fingerprint,
+                                address,
+                                ..
+                            } => {
+                                let mut addresses = self
+                                    .client_manager
+                                    .peer_addresses(&fingerprint.to_ascii_lowercase());
+                                if !addresses.contains(address) {
+                                    addresses.push(*address);
+                                }
+                                addresses.sort_by_key(|addr| !crate::discovery::direct_link(*addr));
+                                addresses
+                            }
+                            _ => Vec::new(),
+                        };
                         let (service, port, reply) = (
                             self.file_transfer.clone(),
                             self.port,
@@ -328,7 +378,7 @@ impl Service {
                         );
                         tokio::spawn(async move {
                             let _permit = permit;
-                            let result = service.command(command, port).await;
+                            let result = service.command(command, port, addresses).await;
                             let _ = reply.send((client, result)).await;
                         });
                     } else {
@@ -620,6 +670,9 @@ impl Service {
                     .as_ref()
                     .is_some_and(|(active, cancel)| *active == id && !cancel.is_cancelled())
                 {
+                    if let Some(discovery) = self.discovery.as_mut() {
+                        discovery.set_pairing(Some(port));
+                    }
                     self.notify_frontend(FrontendEvent::PairingCode {
                         id,
                         code,
@@ -646,6 +699,9 @@ impl Service {
                     result
                 };
                 self.pairing = None;
+                if let Some(discovery) = self.discovery.as_mut() {
+                    discovery.set_pairing(None);
+                }
                 let result = match result {
                     Ok(peer) => self.persist_pairing(peer, hosting).await,
                     Err(error) => Err(error.to_string()),
@@ -667,11 +723,28 @@ impl Service {
         keys.entry(peer.fingerprint.clone())
             .or_insert_with(|| peer.address.ip().to_string());
         let mut clients = self.client_configs();
-        let existing = self
-            .client_manager
-            .get_client_states()
-            .into_iter()
-            .find(|(_, config, state)| clipboard_address_matches(config, state, peer.address));
+        let existing =
+            self.resolve_client_by_fingerprint(&peer.fingerprint)
+                .ok()
+                .and_then(|handle| {
+                    self.client_manager
+                        .get_state(handle)
+                        .map(|(config, state)| (handle, config, state))
+                })
+                .or_else(|| {
+                    self.client_manager.get_client_states().into_iter().find(
+                        |(_, config, state)| clipboard_address_matches(config, state, peer.address),
+                    )
+                });
+        if let Some((handle, _, _)) = &existing {
+            if self
+                .clipboard_trust(*handle)
+                .verified
+                .is_some_and(|key| key != peer.fingerprint)
+            {
+                return Err("This address belongs to a different paired device. Remove that device before pairing again.".into());
+            }
+        }
         if let Some((_, config, _)) = &existing {
             for client in clients.iter_mut().filter(|client| {
                 client.port == config.port && client.hostname == config.hostname
@@ -679,6 +752,8 @@ impl Service {
                     && config.fix_ips.iter().all(|ip| client.ips.contains(ip))
             }) {
                 client.device_info = peer.device_info.clone();
+                client.ips.insert(peer.address.ip());
+                client.port = peer.address.port();
             }
         }
         let preferred_edge = if hosting {
@@ -739,9 +814,14 @@ impl Service {
         }
         if let Some((handle, mut config, _)) = existing {
             config.device_info = peer.device_info;
+            if !config.fix_ips.contains(&peer.address.ip()) {
+                config.fix_ips.push(peer.address.ip());
+            }
+            config.port = peer.address.port();
             self.client_manager.set_config(handle, config);
             self.broadcast_client(handle);
         }
+        self.refresh_network();
         if first_pairing {
             self.file_transfer.enable_default_receiver(self.port).await;
         }
@@ -854,7 +934,51 @@ impl Service {
             .clone_from(&authorized_keys);
         self.reload_crossing_settings();
         self.reload_clipboard_settings();
+        self.refresh_network();
         self.sync_frontend();
+    }
+
+    fn refresh_network(&mut self) {
+        if let Some(discovery) = self.discovery.as_mut() {
+            discovery.refresh(self.port);
+            let hosts = discovery.pairing_addresses();
+            if self.pairing_hosts != hosts {
+                self.pairing_hosts = hosts;
+                self.notify_frontend(FrontendEvent::PairingHosts(self.pairing_hosts.clone()));
+            }
+        }
+        for (handle, config, _) in self.client_manager.get_client_states() {
+            let peer = self
+                .clipboard_trust(handle)
+                .verified
+                .filter(|fingerprint| {
+                    self.resolve_client_by_fingerprint(fingerprint).ok() == Some(handle)
+                })
+                .map(|fingerprint| {
+                    let addresses = self.discovery.as_ref().map_or_else(Vec::new, |discovery| {
+                        discovery.addresses(&fingerprint, config.port)
+                    });
+                    (fingerprint, addresses)
+                });
+            self.client_manager.set_discovered(handle, peer);
+            if let Some((config, state)) = self.client_manager.get_state(handle) {
+                if self.network_states.get(&handle) != Some(&state) {
+                    self.network_states.insert(handle, state.clone());
+                    self.notify_frontend(FrontendEvent::State(handle, config, state));
+                }
+            }
+        }
+        let ready: Vec<_> = self
+            .pending_layouts
+            .iter()
+            .filter(|(handle, pending)| {
+                !self.layouts_in_flight.contains(handle) && pending.retry_at <= Instant::now()
+            })
+            .map(|(handle, _)| *handle)
+            .collect();
+        for handle in ready {
+            self.send_pending_layout(handle);
+        }
     }
 
     fn reload_transfer_peers(&self) {
@@ -939,6 +1063,7 @@ impl Service {
             push_unique(SocketAddr::new(addr.ip(), config.port));
             push_unique(addr);
         }
+        addrs.sort_by_key(|addr| !crate::discovery::direct_link(*addr));
         addrs
     }
 
@@ -1057,20 +1182,44 @@ impl Service {
     }
 
     fn spawn_layout_sync(&mut self, handle: ClientHandle, edge: Position, offset: f32) {
-        let Some((fingerprint, name, addrs)) = self.resolve_paired_peer(handle) else {
+        let Some((fingerprint, _, _)) = self.resolve_paired_peer(handle) else {
             self.notify_frontend(FrontendEvent::LayoutSync {
                 handle,
                 outcome: lan_mouse_ipc::LayoutSyncOutcome::NotPaired,
             });
             return;
         };
-        if addrs.is_empty() {
-            self.notify_frontend(FrontendEvent::LayoutSync {
-                handle,
-                outcome: lan_mouse_ipc::LayoutSyncOutcome::PeerOffline,
-            });
+        self.layout_revision = self.layout_revision.wrapping_add(1);
+        self.pending_layouts.insert(
+            handle,
+            PendingLayout {
+                fingerprint,
+                edge,
+                offset,
+                revision: self.layout_revision,
+                retry_at: Instant::now(),
+                failed_once: false,
+            },
+        );
+        self.send_pending_layout(handle);
+    }
+
+    fn send_pending_layout(&mut self, handle: ClientHandle) {
+        if self.layouts_in_flight.contains(&handle) {
             return;
         }
+        let Some(pending) = self.pending_layouts.get(&handle) else {
+            return;
+        };
+        let Some((fingerprint, name, addrs)) = self
+            .resolve_paired_peer(handle)
+            .filter(|(key, _, _)| *key == pending.fingerprint)
+        else {
+            self.pending_layouts.remove(&handle);
+            return;
+        };
+        let (edge, offset, revision) = (pending.edge, pending.offset, pending.revision);
+        self.layouts_in_flight.insert(handle);
         let screen_size = self.local_display_size();
         let cert = self.certificate.clone();
         let tx = self.control_reply_tx.clone();
@@ -1120,7 +1269,11 @@ impl Service {
                     lan_mouse_ipc::LayoutSyncOutcome::TimedOut
                 }
             };
-            let _ = tx.send(OutboundControlReply::LayoutSync { handle, outcome });
+            let _ = tx.send(OutboundControlReply::LayoutSync {
+                handle,
+                revision,
+                outcome,
+            });
         });
     }
 
@@ -1343,6 +1496,7 @@ impl Service {
                             );
                             match self.apply_local_layout(handle, target_edge, target_offset) {
                                 Ok(displaced) => {
+                                    self.pending_layouts.remove(&handle);
                                     self.notify_frontend(FrontendEvent::LayoutSync {
                                         handle,
                                         outcome: lan_mouse_ipc::LayoutSyncOutcome::Synced {
@@ -1413,8 +1567,34 @@ impl Service {
 
     fn handle_outbound_control_reply(&mut self, reply: OutboundControlReply) {
         match reply {
-            OutboundControlReply::LayoutSync { handle, outcome } => {
-                self.notify_frontend(FrontendEvent::LayoutSync { handle, outcome });
+            OutboundControlReply::LayoutSync {
+                handle,
+                revision,
+                outcome,
+            } => {
+                self.layouts_in_flight.remove(&handle);
+                let Some(pending) = self.pending_layouts.get_mut(&handle) else {
+                    return;
+                };
+                if pending.revision != revision {
+                    self.send_pending_layout(handle);
+                    return;
+                }
+                let retry = matches!(
+                    outcome,
+                    lan_mouse_ipc::LayoutSyncOutcome::PeerOffline
+                        | lan_mouse_ipc::LayoutSyncOutcome::TimedOut
+                );
+                let notify = !retry || !pending.failed_once;
+                if retry {
+                    pending.failed_once = true;
+                    pending.retry_at = Instant::now() + Duration::from_secs(8);
+                } else {
+                    self.pending_layouts.remove(&handle);
+                }
+                if notify {
+                    self.notify_frontend(FrontendEvent::LayoutSync { handle, outcome });
+                }
             }
             OutboundControlReply::CrossingPush {
                 fingerprint,
@@ -1855,6 +2035,7 @@ impl Service {
         self.notify_frontend(FrontendEvent::EmulationStatus(self.emulation_status));
         self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
         self.notify_frontend(FrontendEvent::PortChanged(self.port, None));
+        self.notify_frontend(FrontendEvent::PairingHosts(self.pairing_hosts.clone()));
         self.notify_frontend(FrontendEvent::PublicKeyFingerprint(
             self.public_key_fingerprint.clone(),
         ));
@@ -2039,6 +2220,8 @@ impl Service {
     }
 
     fn remove_client(&mut self, handle: ClientHandle) {
+        self.pending_layouts.remove(&handle);
+        self.network_states.remove(&handle);
         if self
             .client_manager
             .remove_client(handle)
@@ -2269,7 +2452,7 @@ fn clipboard_address_matches(
     address: SocketAddr,
 ) -> bool {
     config.port == address.port()
-        && (state.ips.contains(&address.ip())
+        && (state.dns_ips.contains(&address.ip())
             || config.fix_ips.contains(&address.ip())
             || config
                 .hostname

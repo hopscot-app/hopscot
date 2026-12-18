@@ -53,9 +53,23 @@ impl Pair {
 
     fn send(&self, path: std::path::PathBuf) -> String {
         self.sender
-            .start_send(self.receiver_fingerprint.clone(), self.address, vec![path])
+            .start_send(
+                self.receiver_fingerprint.clone(),
+                vec![self.address],
+                vec![path],
+            )
             .unwrap();
-        self.sender.list().into_iter().next().unwrap().id
+        self.sender
+            .0
+            .inner
+            .lock()
+            .unwrap()
+            .outgoing
+            .as_ref()
+            .unwrap()
+            .status
+            .id
+            .clone()
     }
 }
 
@@ -81,6 +95,30 @@ async fn wait_for(transfer: &FileTransfer, state: State) -> Status {
     })
     .await
     .unwrap_or_else(|_| panic!("expected {state:?}, observed {:?}", transfer.list()))
+}
+
+#[tokio::test]
+async fn unreachable_address_falls_back_to_the_same_authenticated_receiver() {
+    let pair = Pair::new().await;
+    let source = tempfile::tempdir().unwrap();
+    let path = source.path().join("fallback.txt");
+    fs::write(&path, b"fallback contents").unwrap();
+    let unreachable = SocketAddr::new("127.0.0.2".parse().unwrap(), pair.address.port());
+    pair.sender
+        .start_send(
+            pair.receiver_fingerprint.clone(),
+            vec![unreachable, pair.address],
+            vec![path],
+        )
+        .unwrap();
+    let offer = wait_for(&pair.receiver, State::Incoming).await;
+    pair.receiver.accept(&offer.id).await.unwrap();
+    wait_for(&pair.sender, State::Completed).await;
+    assert_eq!(
+        fs::read(pair.destination.path().join("fallback.txt")).unwrap(),
+        b"fallback contents"
+    );
+    assert_eq!(pair.receiver.list().len(), 1);
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     rc::Rc,
 };
@@ -14,6 +14,7 @@ use crate::config::ConfigClient;
 #[derive(Clone, Default)]
 pub struct ClientManager {
     clients: Rc<RefCell<Slab<(ClientConfig, ClientState)>>>,
+    discovered: Rc<RefCell<HashMap<ClientHandle, (String, Vec<IpAddr>)>>>,
 }
 
 impl ClientManager {
@@ -58,6 +59,7 @@ impl ClientManager {
         if let Some((c, _)) = self.clients.borrow_mut().get_mut(handle as usize) {
             *c = config;
         }
+        self.update_ips(handle);
     }
 
     /// set the state of the given client
@@ -148,6 +150,7 @@ impl ClientManager {
 
     /// remove a client from the list
     pub fn remove_client(&self, client: ClientHandle) -> Option<(ClientConfig, ClientState)> {
+        self.discovered.borrow_mut().remove(&client);
         // remove id from occupied ids
         self.clients.borrow_mut().try_remove(client as usize)
     }
@@ -182,6 +185,55 @@ impl ClientManager {
         self.update_ips(handle);
     }
 
+    /// Address hints belong to one previously code-paired identity.
+    pub(crate) fn set_discovered(
+        &self,
+        handle: ClientHandle,
+        peer: Option<(String, Vec<IpAddr>)>,
+    ) -> bool {
+        let mut discovered = self.discovered.borrow_mut();
+        if discovered.get(&handle) == peer.as_ref() {
+            return false;
+        }
+        if let Some(peer) = peer {
+            discovered.insert(handle, peer);
+        } else {
+            discovered.remove(&handle);
+        }
+        drop(discovered);
+        self.update_ips(handle);
+        true
+    }
+
+    pub(crate) fn paired_fingerprint(&self, handle: ClientHandle) -> Option<String> {
+        self.discovered
+            .borrow()
+            .get(&handle)
+            .map(|(key, _)| key.clone())
+    }
+
+    pub(crate) fn discovered_direct(&self, handle: ClientHandle) -> HashSet<IpAddr> {
+        self.discovered
+            .borrow()
+            .get(&handle)
+            .into_iter()
+            .flat_map(|(_, ips)| ips.iter().copied())
+            .filter(|ip| matches!(ip, IpAddr::V4(ip) if ip.is_link_local()))
+            .collect()
+    }
+
+    pub(crate) fn peer_addresses(&self, fingerprint: &str) -> Vec<SocketAddr> {
+        let mut result = Vec::new();
+        for (handle, config, state) in self.get_client_states() {
+            if self.paired_fingerprint(handle).as_deref() == Some(fingerprint) {
+                result.extend(state.ips.iter().map(|ip| SocketAddr::new(*ip, config.port)));
+            }
+        }
+        result.sort_unstable_by_key(|addr| (!crate::discovery::direct_link(*addr), *addr));
+        result.dedup();
+        result
+    }
+
     fn update_ips(&self, handle: ClientHandle) {
         if let Some((c, s)) = self.clients.borrow_mut().get_mut(handle as usize) {
             s.ips = c
@@ -189,6 +241,13 @@ impl ClientManager {
                 .iter()
                 .cloned()
                 .chain(s.dns_ips.iter().cloned())
+                .chain(
+                    self.discovered
+                        .borrow()
+                        .get(&handle)
+                        .into_iter()
+                        .flat_map(|(_, ips)| ips.iter().copied()),
+                )
                 .collect::<HashSet<_>>();
         }
     }
@@ -359,5 +418,39 @@ impl ClientManager {
             .borrow()
             .get(handle as usize)
             .map(|(_, s)| s.ips.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconnect_keeps_saved_address_but_replaces_discovered_candidates() {
+        let manager = ClientManager::default();
+        let handle = manager.add_client();
+        let saved: IpAddr = "192.168.1.2".parse().unwrap();
+        let direct: IpAddr = "169.254.9.2".parse().unwrap();
+        let changed: IpAddr = "192.168.1.20".parse().unwrap();
+        manager.set_fix_ips(handle, vec![saved]);
+        assert!(manager.set_discovered(handle, Some(("peer".into(), vec![direct, changed]))));
+        assert_eq!(
+            manager.peer_addresses("peer"),
+            vec![
+                SocketAddr::new(direct, 4242),
+                SocketAddr::new(saved, 4242),
+                SocketAddr::new(changed, 4242)
+            ]
+        );
+        assert!(manager.peer_addresses("other").is_empty());
+        assert!(!manager.set_discovered(handle, Some(("peer".into(), vec![direct, changed]))));
+        assert!(manager.set_discovered(handle, Some(("peer".into(), vec![changed]))));
+        assert_eq!(
+            manager.get_ips(handle).unwrap(),
+            HashSet::from([saved, changed])
+        );
+        assert_eq!(manager.get_state(handle).unwrap().0.fix_ips, vec![saved]);
+        manager.remove_client(handle);
+        assert!(manager.peer_addresses("peer").is_empty());
     }
 }

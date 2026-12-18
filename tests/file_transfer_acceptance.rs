@@ -1034,3 +1034,85 @@ async fn bidirectional_arrangement_and_shared_crossing_sync() {
         serde_json::from_value(alice_snap.effective_shared.unwrap()).unwrap();
     assert_eq!(received.style, input_emulation::CrossingStyle::Beam);
 }
+
+#[tokio::test]
+async fn saved_layout_retries_when_peer_returns() {
+    use lan_mouse_ipc::{LayoutSyncOutcome, Position};
+
+    let alice = DaemonProcess::start().await;
+    let bob = DaemonProcess::start().await;
+    let mut alice_ipc = alice.connect_ipc().await;
+    let mut bob_ipc = bob.connect_ipc().await;
+    alice_ipc.drain_initial_sync().await;
+    bob_ipc.drain_initial_sync().await;
+    pair_daemons(&alice, &mut alice_ipc, &bob, &mut bob_ipc).await;
+
+    alice_ipc.send(FrontendRequest::Enumerate()).await;
+    let bob_handle = loop {
+        if let FrontendEvent::Enumerate(peers) = alice_ipc.next_event().await {
+            break peers
+                .into_iter()
+                .find(|(_, config, _)| config.port == bob.port)
+                .unwrap()
+                .0;
+        }
+    };
+    let temporary_port = free_port();
+    bob_ipc
+        .send(FrontendRequest::ChangePort(temporary_port))
+        .await;
+    loop {
+        if let FrontendEvent::PortChanged(port, error) = bob_ipc.next_event().await {
+            assert_eq!((port, error), (temporary_port, None));
+            break;
+        }
+    }
+    alice_ipc
+        .send(FrontendRequest::UpdateLayout {
+            handle: bob_handle,
+            pos: Position::Top,
+            offset: 0.0,
+            screen_size: None,
+        })
+        .await;
+    timeout(Duration::from_secs(20), async {
+        loop {
+            if let FrontendEvent::LayoutSync { handle, outcome } = alice_ipc.next_event().await {
+                if handle == bob_handle {
+                    assert!(matches!(
+                        outcome,
+                        LayoutSyncOutcome::PeerOffline | LayoutSyncOutcome::TimedOut
+                    ));
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("offline layout result");
+    bob_ipc.send(FrontendRequest::ChangePort(bob.port)).await;
+    loop {
+        if let FrontendEvent::PortChanged(port, error) = bob_ipc.next_event().await {
+            assert_eq!((port, error), (bob.port, None));
+            break;
+        }
+    }
+    timeout(Duration::from_secs(25), async {
+        loop {
+            if let FrontendEvent::LayoutSync { handle, outcome } = alice_ipc.next_event().await {
+                if handle == bob_handle && matches!(outcome, LayoutSyncOutcome::Synced { .. }) {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("layout sync resumed without manual retry");
+    bob_ipc.send(FrontendRequest::Enumerate()).await;
+    loop {
+        if let FrontendEvent::Enumerate(peers) = bob_ipc.next_event().await {
+            assert_eq!(peers.into_iter().next().unwrap().1.pos, Position::Bottom);
+            break;
+        }
+    }
+}

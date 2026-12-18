@@ -691,7 +691,11 @@ impl Config {
             config
                 .clipboard_pairings
                 .insert(address.to_string(), fingerprint.to_owned());
-            if enable_clipboard && cfg!(any(target_os = "linux", windows)) {
+            let was_selected = config
+                .clipboard_peer
+                .as_ref()
+                .is_some_and(|peer| peer.fingerprint == fingerprint);
+            if (enable_clipboard || was_selected) && cfg!(any(target_os = "linux", windows)) {
                 config.clipboard_peer = Some(crate::clipboard::Peer {
                     fingerprint: fingerprint.to_owned(),
                     address,

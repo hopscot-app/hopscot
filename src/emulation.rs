@@ -196,7 +196,7 @@ impl ListenTask {
                                     .send(EmulationEvent::Left { addr })
                                     .expect("channel closed");
                             }
-                            ProtoEvent::Input(event) => self.emulation_proxy.consume(event, addr),
+                            ProtoEvent::Input(event) if active_entries.contains_key(&addr) => self.emulation_proxy.consume(event, addr),
                             ProtoEvent::Ping => self.listener.reply(addr, ProtoEvent::Pong(self.emulation_proxy.emulation_active.get())).await,
                             // Peer's version handshake. Echo our own
                             // commit back so the peer's connect-side
@@ -236,6 +236,7 @@ impl ListenTask {
                     // notify the other end that we hit a barrier (should release capture)
                     EmulationRequest::Release(addr, fraction) => {
                         active_entries.remove(&addr);
+                        self.emulation_proxy.remove(addr);
                         self.listener.reply(addr, ProtoEvent::leave_with_position(fraction)).await;
                     }
                     EmulationRequest::ChangePort(port) => {

@@ -215,11 +215,15 @@ impl LanMouseListener {
     pub(crate) async fn reply(&self, addr: SocketAddr, event: ProtoEvent) {
         log::trace!("reply {event} >=>=>=>=>=> {addr}");
         let (buf, len): ([u8; MAX_EVENT_SIZE], usize) = event.into();
-        let conns = self.conns.lock().await;
-        for (a, conn) in conns.iter() {
-            if *a == addr {
-                let _ = conn.send(&buf[..len]).await;
-            }
+        let conn = self
+            .conns
+            .lock()
+            .await
+            .iter()
+            .find(|(a, _)| *a == addr)
+            .map(|(_, conn)| conn.clone());
+        if let Some(conn) = conn {
+            let _ = tokio::time::timeout(Duration::from_millis(500), conn.send(&buf[..len])).await;
         }
     }
 
@@ -267,7 +271,7 @@ async fn read_loop(
     let mut b = [0u8; MAX_INBOUND + 1];
     let mut design = crate::design_sync::Link::new(conn.as_ref()).await;
     let mut first = true;
-    while let Ok(len) = conn.recv(&mut b).await {
+    while let Ok(Ok(len)) = tokio::time::timeout(Duration::from_secs(10), conn.recv(&mut b)).await {
         if std::mem::take(&mut first) {
             if crate::clipboard::Clipboard::is_hello(&b[..len]) {
                 clipboard.incoming(conn.as_ref(), &fingerprint).await;
@@ -292,8 +296,15 @@ async fn read_loop(
                 })
                 .expect("channel closed");
         }
-        if design.handle(conn.as_ref(), &b[..len]).await {
-            continue;
+        match tokio::time::timeout(
+            Duration::from_millis(500),
+            design.handle(conn.as_ref(), &b[..len]),
+        )
+        .await
+        {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(_) => break,
         }
         if len == 0 || len > MAX_EVENT_SIZE {
             continue;
@@ -306,7 +317,15 @@ async fn read_loop(
                     .send(ListenEvent::Msg { event, addr })
                     .expect("channel closed");
                 if matches!(event, ProtoEvent::Ping) {
-                    design.heartbeat(conn.as_ref()).await;
+                    if tokio::time::timeout(
+                        Duration::from_millis(500),
+                        design.heartbeat(conn.as_ref()),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break;
+                    }
                 }
             }
             Err(e) => {
@@ -325,10 +344,8 @@ async fn read_loop(
     }
     log::info!("dtls client disconnected {addr:?}");
     let mut conns = conns.lock().await;
-    let index = conns
-        .iter()
-        .position(|(a, _)| *a == addr)
-        .expect("connection not found");
-    conns.remove(index);
+    conns.retain(|(a, current)| *a != addr || !Arc::ptr_eq(current, &conn));
+    drop(conns);
+    let _ = tokio::time::timeout(Duration::from_millis(500), conn.close()).await;
     Ok(())
 }

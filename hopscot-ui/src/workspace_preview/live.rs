@@ -462,14 +462,15 @@ impl HopscotApp {
                 Some(lan_mouse_ipc::LayoutSyncOutcome::Synced { displaced: None }) => {
                     ("Arrangement synced with peer", true)
                 }
-                Some(lan_mouse_ipc::LayoutSyncOutcome::Synced {
-                    displaced: Some(_),
-                }) => ("Arrangement synced (displaced colliding peer)", true),
-                Some(lan_mouse_ipc::LayoutSyncOutcome::PeerOffline) => {
-                    ("Saved here. Could not reach the peer’s input port.", true)
+                Some(lan_mouse_ipc::LayoutSyncOutcome::Synced { displaced: Some(_) }) => {
+                    ("Arrangement synced (displaced colliding peer)", true)
                 }
+                Some(lan_mouse_ipc::LayoutSyncOutcome::PeerOffline) => (
+                    "Saved here. Waiting to sync when the peer reconnects.",
+                    true,
+                ),
                 Some(lan_mouse_ipc::LayoutSyncOutcome::TimedOut) => {
-                    ("Sync timed out — saved locally only", true)
+                    ("Sync timed out. Retrying automatically.", true)
                 }
                 Some(lan_mouse_ipc::LayoutSyncOutcome::PeerUnsupported) => {
                     ("Peer lacks layout sync — saved locally only", true)

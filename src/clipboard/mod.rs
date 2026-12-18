@@ -221,7 +221,18 @@ impl Clipboard {
                 peer.fingerprint.clone(),
                 String::new(),
             )])));
-            let Ok((conn, _)) = crate::connect::connect(peer.address, cert.clone(), keys).await
+            let mut addresses = self.0.clients.peer_addresses(&peer.fingerprint);
+            if !addresses.contains(&peer.address) {
+                addresses.push(peer.address);
+            }
+            let Ok((conn, _)) = crate::connect::connect_any(
+                &addresses,
+                cert.clone(),
+                keys,
+                Some(peer.fingerprint.clone()),
+                None,
+            )
+            .await
             else {
                 self.0.status.set(ClipboardStatus::PeerOffline);
                 continue;

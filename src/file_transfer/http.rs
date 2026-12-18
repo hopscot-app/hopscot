@@ -422,11 +422,42 @@ impl Client {
     }
 }
 
+// Race authenticated connections only. An offer is sent once, to the winner.
+async fn connect_candidates(
+    certificate: &super::Certificate,
+    peer: &str,
+    addresses: &[super::SocketAddr],
+) -> Result<(Client, super::SocketAddr), String> {
+    use futures::{StreamExt, stream::FuturesUnordered};
+    let direct = addresses.iter().copied().any(crate::discovery::direct_link);
+    let mut attempts = FuturesUnordered::new();
+    for &address in addresses {
+        attempts.push(async move {
+            if direct && !crate::discovery::direct_link(address) {
+                sleep(Duration::from_millis(750)).await;
+            }
+            (Client::connect(certificate, peer, address).await, address)
+        });
+    }
+    let mut errors = Vec::new();
+    while let Some((result, address)) = attempts.next().await {
+        match result {
+            Ok(client) => return Ok((client, address)),
+            Err(error) => errors.push(format!("{address}: {error}")),
+        }
+    }
+    Err(if errors.is_empty() {
+        "No recipient address available".into()
+    } else {
+        errors.join("; ")
+    })
+}
+
 pub(super) async fn send_files(
     service: &FileTransfer,
     job: &str,
     peer: &str,
-    address: super::SocketAddr,
+    addresses: Vec<super::SocketAddr>,
     paths: Vec<PathBuf>,
     stop: CancellationToken,
 ) -> Result<(), String> {
@@ -447,10 +478,15 @@ pub(super) async fn send_files(
             .map(|entry| if entry.directory { format!("{}/", entry.path) } else { entry.path.clone() })
             .collect();
     });
-    let mut client = tokio::select! {
+    let (mut client, address) = tokio::select! {
         _ = stop.cancelled() => return Ok(()),
-        client = Client::connect(&service.0.certificate, peer, address) => client?,
+        client = connect_candidates(&service.0.certificate, peer, &addresses) => client?,
     };
+    service.update_outgoing(job, |status| {
+        if let Some(local) = status.local.as_mut() {
+            local.peer_ip = Some(address.ip());
+        }
+    });
     if !service.is_paired(peer) {
         return Err("peer pairing status changed".into());
     }
@@ -488,7 +524,9 @@ pub(super) async fn send_files(
                 drop(client);
                 None
             };
-            if let Ok(mut control) = Client::connect(&service.0.certificate, peer, address).await {
+            if let Ok((mut control, _)) =
+                connect_candidates(&service.0.certificate, peer, &addresses).await
+            {
                 let _ = control.status(Method::DELETE, &id).await;
             }
             Err(error)
