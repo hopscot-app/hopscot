@@ -22,3 +22,11 @@ Release v0.11.2 compiled and published. Separate Rust CI on b769770 failed on Wi
 - Verify real pairing in both directions when hardware is available. No deployment required to complete developer checks.
 
 Acceptance: clear pairing errors, no incomplete or unauthorized trust, bounded retries, known supported CI checks pass. Record any Windows/hardware checks still pending.
+
+## Implementation progress (2026-12-18)
+
+- Approved HSP2 rejection handling: a joiner that cannot verify the CPace tag sends an empty AUTH_REJECTED message, retries briefly while waiting for host closure, and retains the Authentication error. Host exits the attempt on the message; pairing authentication and persistence conditions are unchanged. Previous peers ignore the new failure message; successful exchanges remain unchanged. The host's active exchange also respects the overall code deadline.
+- Source evidence: webrtc-util 0.11.0 UDP listener read_loop breaks on any recv_from error. A late DTLS response to a closed Windows UDP port is a plausible explanation for the CI timeout. The Windows runner has not reproduced or confirmed the causal chain on this patch.
+- Both workspaces formatted; Rust CI now includes locked GUI tests for Linux and Windows. The stale GUI status test now checks Paired, Input unavailable, Connected and Offline, consistent with v0.11.2 behavior. Corrected local Clippy findings; existing functions with legitimately explicit parameters use narrowly scoped lint allowances.
+- Linux focused pairing tests: 5 passed. Scoped Linux root workspace: 91 passed, 1 ignored, 0 failed (including all seven acceptance tests). GUI: 33 passed, 0 failed. Scoped strict Clippy and Windows GNU daemon cross-check passed. Root all-features Clippy is still being checked. Actual Windows runtime test and the updated GitHub workflow remain pending.
+- Nix log confirms Nixpkgs 26.11 drops x86_64-darwin. Mac platform changes are deferred by user request. Leave this failure documented rather than changing Mac packaging in this task.
