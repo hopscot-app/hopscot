@@ -15,3 +15,10 @@ Transfer transport already authenticates TLS and requires receiver acceptance. E
 ## Acceptance
 
 Run relevant daemon/GUI/acceptance tests. Physical test with cursor staying on home displays: disposable text and folders both directions from GUI and tray, accept, verify bytes, decline, cancel, disabled receiver, interrupted upload retry, filename conflicts, low disk space/permission error, large transfer and memory usage. Confirm clipboard text, Unicode and no duplicate paste both ways. Byte-level resume is a separate optional extension. Record limitations honestly.
+
+## Implementation progress
+
+- Daemon now uses the same unique code-paired identity resolution for GUI, tray and CLI sends, using current verified addresses with explicit supplied address as fallback. Incompatible IPv6/zero-port discovered candidates no longer invalidate a valid IPv4 send. Transfer TLS and offer/accept flow remain unchanged.
+- Native tray preserves the explicit fingerprint selected before the file picker opens and uses the daemon's current route, even if the address or local handle changes. Legacy configurations without a fingerprint retain the address/handle verification flow. The GUI will not use a cached verified fingerprint that differs from the selected device's explicit identity.
+- Eight daemon acceptance tests passed. The end-to-end file-transfer regression now deliberately passes a stale port and verifies authenticated delivery and SHA-256 contents over the actual paired route; focused test passed. Desktop tests passed (34 total).
+- Pending: real both-direction clipboard/file tests, native tray picker, failure/decline UI, large payload performance and one-click restoration of paths after asynchronous failure. The existing retry path remains available by reselecting source files.

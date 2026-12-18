@@ -12,8 +12,8 @@ This is the ordered fix plan for Codex, Antigravity or another implementation ag
 | 02 | [Input handoff and recovery](02-input-recovery.md) | Targeted fixes implemented; physical verification pending |
 | 03 | [Paired identity and workspace replication](03-workspace-trust.md) | Targeted fixes implemented; physical verification pending |
 | 04 | [Network diagnostics and direct Ethernet](04-network.md) | Diagnostics implemented; cable testing pending |
-| 05 | [Clipboard and file transfer](05-sharing.md) | In progress |
-| 06 | [Installation, lifecycle and signing](06-release-lifecycle.md) | Planned |
+| 05 | [Clipboard and file transfer](05-sharing.md) | Send identity fix implemented; physical sharing and retry UX pending |
+| 06 | [Installation, lifecycle and signing](06-release-lifecycle.md) | Next |
 | 07 | [Performance, accessibility and visuals](07-performance-and-visuals.md) | Planned |
 | 08 | [Optional extensions and remaining product decisions](08-extensions.md) | Planned, scope approval where needed |
 
@@ -35,3 +35,22 @@ This is the ordered fix plan for Codex, Antigravity or another implementation ag
 - [Previous network recovery verification](../../testing/2026-12-18-network-recovery.md)
 - [Product roadmap](../2026-12-13-hopscot-product-roadmap.md)
 - [Native tray ADR](../../adr/ADR-001-native-system-tray.md)
+
+## End-of-session checklist
+
+- [x] Eight priority-specific handoff documents and index committed.
+- [x] Format both workspaces, correct identified lint issues, add Linux/Windows GUI test job.
+- [x] Implement explicit bounded wrong-code rejection and preserve the existing authenticated pairing.
+- [x] Release input on capture exit, discard stale connection events, stop forwarding ended EIS activation.
+- [x] Consolidate identity resolution, recover missing workspace membership from a verified peer response, deliver global removal after the original remover goes offline.
+- [x] Separate authenticated control observations from input-backend status and show routes, address candidates and failure reason.
+- [x] Use stable paired fingerprint for tray send and daemon-authoritative known addresses for GUI, tray and CLI.
+- [ ] Run final aggregate checks after all commits, including Windows runtime pairing CI and GUI job. Last full scoped root run passed 94 tests, 1 ignored before the diagnostics and file-send commits. Latest acceptance run 8 passed; latest GUI run 34 passed; stale-address focused regression passed.
+- [ ] Verify actual Linux/Windows physical pairing, input, cable/Wi-Fi failures, clipboard/files, shared screen geometry, multi-device removal/rejoin and custom shortcut.
+- [ ] Finish file retry UX (current failure is displayed and paths can be selected again; one-click restaging of asynchronous failure is not implemented).
+- [ ] Installer and lifecycle clean-machine acceptance, check SignPath approval, verify actual signatures.
+- [ ] Performance benchmarks, visual/accessibility checks and native Wayland overlay decision.
+- [ ] Scope and implement optional later feature decisions in 08 with approval where required.
+- [ ] Fix or revisit Nix Intel macOS cache failure when macOS work resumes; current user deferred Mac work.
+
+The user reported 8% of the five-hour quota remaining at the end of the implementation batch. Stop here for handoff rather than start release/lifecycle changes without time for review. Branch `fix/desktop-reliability` holds the commits locally; no new release, push, installation or pairing reset was performed. Pre-existing untracked design ZIPs and the macOS roadmap were preserved.
