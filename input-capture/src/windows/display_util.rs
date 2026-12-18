@@ -102,7 +102,8 @@ pub(crate) fn clamp_to_display_bounds(
 /// Return the point's normalized coordinate along the desktop edge as Q0.16.
 pub(crate) fn edge_fraction(point: (i32, i32), displays: &[RECT], pos: Position) -> Option<u16> {
     let (first, rest) = displays.split_first()?;
-    let (coord, span): (_, fn(&RECT) -> (i32, i32)) = match pos {
+    type EdgeSpan = fn(&RECT) -> (i32, i32);
+    let (coord, span): (_, EdgeSpan) = match pos {
         Position::Left | Position::Right => (point.1, |d| (d.top, d.bottom - 1)),
         Position::Top | Position::Bottom => (point.0, |d| (d.left, d.right - 1)),
     };

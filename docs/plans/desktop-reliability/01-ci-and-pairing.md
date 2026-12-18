@@ -30,3 +30,7 @@ Acceptance: clear pairing errors, no incomplete or unauthorized trust, bounded r
 - Both workspaces formatted; Rust CI now includes locked GUI tests for Linux and Windows. The stale GUI status test now checks Paired, Input unavailable, Connected and Offline, consistent with v0.11.2 behavior. Corrected local Clippy findings; existing functions with legitimately explicit parameters use narrowly scoped lint allowances.
 - Linux focused pairing tests: 5 passed. Scoped Linux root workspace: 91 passed, 1 ignored, 0 failed (including all seven acceptance tests). GUI: 33 passed, 0 failed. Scoped strict Clippy and Windows GNU daemon cross-check passed. Root all-features strict Clippy passed on Linux. Actual Windows runtime test and the updated GitHub workflow remain pending.
 - Nix log confirms Nixpkgs 26.11 drops x86_64-darwin. Mac platform changes are deferred by user request. Leave this failure documented rather than changing Mac packaging in this task.
+
+## v0.11.3 CI follow-up
+
+On release commit 2d3708e, Windows runtime tests and Windows GUI tests both passed in GitHub Actions, and formatting/Linux Clippy passed. Windows Clippy exposed a type-complexity warning in input-capture/src/windows/display_util.rs. A follow-up aliases the existing function pointer type; Windows GNU cross-target strict Clippy passed. Native CI after the follow-up and physical desktop pairing remain to be checked. macOS-specific lint/cache failures remain deferred.
