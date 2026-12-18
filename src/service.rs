@@ -393,9 +393,17 @@ impl Service {
                                 address,
                                 ..
                             } => {
-                                let mut addresses = self
-                                    .client_manager
-                                    .peer_addresses(&fingerprint.to_ascii_lowercase());
+                                let Some((_, mut addresses)) = self.resolve_addrs_for_fingerprint(
+                                    &fingerprint.to_ascii_lowercase(),
+                                ) else {
+                                    self.frontend_listener.reply(client, FrontendEvent::FileTransfer(
+                                        Err("Choose a uniquely configured code-paired recipient.".into())
+                                    )).await;
+                                    return;
+                                };
+                                addresses.retain(|candidate| {
+                                    candidate.is_ipv4() && candidate.port() != 0
+                                });
                                 if !addresses.contains(address) {
                                     addresses.push(*address);
                                 }

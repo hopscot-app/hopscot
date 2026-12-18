@@ -559,8 +559,9 @@ async fn end_to_end_transfer_cli_and_unsolicited_events_with_sha256_verification
     fs::write(bundle.join("zero.txt"), []).unwrap();
     let expected_sha = sha256_file(&payload_src);
 
-    // Send from Alice via real `hopscot cli transfer send`.
-    let bob_addr = format!("127.0.0.1:{}", bob.port);
+    // A stale address from a picker must resolve to the same authenticated
+    // paired recipient's current route.
+    let bob_addr = format!("127.0.0.1:{}", free_port());
     let send_out = alice.cli_ok(&[
         "transfer",
         "send",

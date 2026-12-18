@@ -158,6 +158,7 @@ pub(crate) struct TrayRecipient {
     handle: ClientHandle,
     name: String,
     address: SocketAddr,
+    fingerprint: Option<String>,
 }
 
 impl TrayRecipient {
@@ -169,6 +170,7 @@ impl TrayRecipient {
             handle,
             name,
             address,
+            fingerprint: config.paired_fingerprint.clone(),
         })
     }
 }
@@ -534,46 +536,56 @@ async fn submit_tray_send(recipient: TrayRecipient, paths: Vec<PathBuf>) -> Resu
     let (mut events, mut requests) = lan_mouse_ipc::connect_async(Some(IPC_TIMEOUT))
         .await
         .map_err(|error| error.to_string())?;
-    requests
-        .request(FrontendRequest::Enumerate())
-        .await
-        .map_err(|error| error.to_string())?;
-    requests
-        .request(FrontendRequest::GetClipboardTrust(recipient.handle))
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut current_address_matches = false;
-    while let Some(event) = events.next().await {
-        match event.map_err(|error| error.to_string())? {
-            FrontendEvent::Enumerate(devices) => {
-                current_address_matches = devices.iter().any(|(handle, config, state)| {
-                    *handle == recipient.handle
-                        && recipient_address(config, state) == Some(recipient.address)
-                });
-            }
-            FrontendEvent::ClipboardTrust(trust) if trust.handle == recipient.handle => {
-                let fingerprint = trust
-                    .verified
-                    .filter(|_| current_address_matches)
-                    .ok_or("This recipient needs to be code-paired before sending files.")?;
-                requests
-                    .request(FrontendRequest::FileTransfer(TransferCommand::Send {
-                        fingerprint,
-                        address: recipient.address,
-                        paths,
-                    }))
-                    .await
-                    .map_err(|error| error.to_string())?;
-                while let Some(event) = events.next().await {
-                    if let FrontendEvent::FileTransfer(result) =
-                        event.map_err(|error| error.to_string())?
-                    {
-                        return result.map(|_| ());
-                    }
+    // A code-paired fingerprint survives address and handle changes while the
+    // native picker is open. The daemon resolves the current verified routes.
+    let fingerprint = if let Some(fingerprint) = recipient.fingerprint {
+        fingerprint
+    } else {
+        // Older configurations may lack an explicit identity. Keep their
+        // address check until the pairing is migrated.
+        requests
+            .request(FrontendRequest::Enumerate())
+            .await
+            .map_err(|error| error.to_string())?;
+        requests
+            .request(FrontendRequest::GetClipboardTrust(recipient.handle))
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut current_address_matches = false;
+        loop {
+            let event = events
+                .next()
+                .await
+                .ok_or("The Hopscot service disconnected.")?
+                .map_err(|error| error.to_string())?;
+            match event {
+                FrontendEvent::Enumerate(devices) => {
+                    current_address_matches = devices.iter().any(|(handle, config, state)| {
+                        *handle == recipient.handle
+                            && recipient_address(config, state) == Some(recipient.address)
+                    });
                 }
-                break;
+                FrontendEvent::ClipboardTrust(trust) if trust.handle == recipient.handle => {
+                    break trust
+                        .verified
+                        .filter(|_| current_address_matches)
+                        .ok_or("This recipient needs to be code-paired before sending files.")?;
+                }
+                _ => {}
             }
-            _ => {}
+        }
+    };
+    requests
+        .request(FrontendRequest::FileTransfer(TransferCommand::Send {
+            fingerprint,
+            address: recipient.address,
+            paths,
+        }))
+        .await
+        .map_err(|error| error.to_string())?;
+    while let Some(event) = events.next().await {
+        if let FrontendEvent::FileTransfer(result) = event.map_err(|error| error.to_string())? {
+            return result.map(|_| ());
         }
     }
     Err("The Hopscot service disconnected.".into())

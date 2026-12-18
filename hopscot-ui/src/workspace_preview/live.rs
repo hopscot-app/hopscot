@@ -832,7 +832,16 @@ impl HopscotApp {
                     .clipboard_trust
                     .as_ref()
                     .filter(|trust| trust.handle == handle)
-                    .and_then(|trust| trust.verified.as_deref()),
+                    .and_then(|trust| trust.verified.as_deref())
+                    .filter(|fingerprint| {
+                        device.is_some_and(|device| {
+                            device
+                                .config
+                                .paired_fingerprint
+                                .as_deref()
+                                .is_none_or(|key| key == *fingerprint)
+                        })
+                    }),
                 authorized: &self.authorized,
                 listen_port: self.listen_port,
                 connected: self.connected,
