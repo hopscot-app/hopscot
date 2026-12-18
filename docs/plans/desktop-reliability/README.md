@@ -1,0 +1,37 @@
+# Hopscot desktop reliability implementation handoff
+
+Baseline: v0.11.2, b769770, Linux and Windows only. The release workflow completed and published the three installer architectures. The independent Rust workflow failed formatting, Clippy and the Windows wrong-code pairing regression. The real laptop acceptance matrix remains incomplete.
+
+This is the ordered fix plan for Codex, Antigravity or another implementation agent. Read the repository AGENTS.md before editing. Preserve untracked design archives, existing peer configuration, user data, upstream attribution, the native tray ADR and the existing authenticated transports. Treat current source and observed behavior as authoritative if they differ from this plan. No protocol or crypto changes without the user's explicit approval. No macOS implementation in these tasks.
+
+## Order and state
+
+| Order | Handoff | State |
+|---|---|---|
+| 01 | [CI and pairing reliability](01-ci-and-pairing.md) | In progress |
+| 02 | [Input handoff and recovery](02-input-recovery.md) | Planned |
+| 03 | [Paired identity and workspace replication](03-workspace-trust.md) | Planned |
+| 04 | [Network diagnostics and direct Ethernet](04-network.md) | Planned |
+| 05 | [Clipboard and file transfer](05-sharing.md) | Planned |
+| 06 | [Installation, lifecycle and signing](06-release-lifecycle.md) | Planned |
+| 07 | [Performance, accessibility and visuals](07-performance-and-visuals.md) | Planned |
+| 08 | [Optional extensions and remaining product decisions](08-extensions.md) | Planned, scope approval where needed |
+
+## Operating instructions
+
+- Work one priority at a time. Within a priority, reproduce, identify the root cause, implement the smallest complete fix and run focused checks. Then record evidence and move to the next.
+- A module should hide actual behavior behind a smaller interface. Do not add a facade that merely moves the same decisions to callers. Reuse concrete OS adapters, preserve safety and prefer a small diff.
+- Real laptop checks may be reserved for the maintainer. Record them explicitly as pending and continue independent implementation. Do not claim device behavior from compilation or dummy-backend tests.
+- Keep commits scoped. Recheck branch and working tree before editing. Do not deploy, overwrite releases or reset pairing/configuration without explicit authorization. Existing releases are historical artifacts.
+- At any interruption, leave this index updated with completed and outstanding work, commit hashes, exact command results and the next actionable step. Do not infer a remaining usage quota without a measurement.
+- Use `docs/testing/` for durable test results with commit/date, platform and network. Keep raw logs, credentials, fingerprints and private machine details local.
+
+## Evidence
+
+- [v0.11.2 release](https://github.com/hopscot-app/hopscot/releases/tag/v0.11.2)
+- [Successful release pipeline](https://github.com/hopscot-app/hopscot/actions/runs/50253703890)
+- [Failed Rust CI (Windows test, formatting and Clippy)](https://github.com/hopscot-app/hopscot/actions/runs/50253704341)
+- [Failed Nix cache pipeline](https://github.com/hopscot-app/hopscot/actions/runs/50253704373)
+- [Previous network recovery verification](../../testing/2026-12-18-network-recovery.md)
+- [Product roadmap](../2026-12-13-hopscot-product-roadmap.md)
+- [Native tray ADR](../../adr/ADR-001-native-system-tray.md)
