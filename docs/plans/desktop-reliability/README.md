@@ -13,7 +13,7 @@ This is the ordered fix plan for Codex, Antigravity or another implementation ag
 | 03 | [Paired identity and workspace replication](03-workspace-trust.md) | Targeted fixes implemented; physical verification pending |
 | 04 | [Network diagnostics and direct Ethernet](04-network.md) | Diagnostics implemented; cable testing pending |
 | 05 | [Clipboard and file transfer](05-sharing.md) | Send identity fix implemented; physical sharing and retry UX pending |
-| 06 | [Installation, lifecycle and signing](06-release-lifecycle.md) | Next |
+| 06 | [Installation, lifecycle and signing](06-release-lifecycle.md) | Linux upgrade lifecycle improved; physical install/signing pending |
 | 07 | [Performance, accessibility and visuals](07-performance-and-visuals.md) | Planned |
 | 08 | [Optional extensions and remaining product decisions](08-extensions.md) | Planned, scope approval where needed |
 
@@ -45,7 +45,7 @@ This is the ordered fix plan for Codex, Antigravity or another implementation ag
 - [x] Consolidate identity resolution, recover missing workspace membership from a verified peer response, deliver global removal after the original remover goes offline.
 - [x] Separate authenticated control observations from input-backend status and show routes, address candidates and failure reason.
 - [x] Use stable paired fingerprint for tray send and daemon-authoritative known addresses for GUI, tray and CLI.
-- [ ] Run final aggregate checks after all commits, including Windows runtime pairing CI and GUI job. Last full scoped root run passed 94 tests, 1 ignored before the diagnostics and file-send commits. Latest acceptance run 8 passed; latest GUI run 34 passed; stale-address focused regression passed.
+- [x] Final Linux aggregate checks on 6cf8df7: 94 workspace tests passed, 1 ignored; 34 GUI tests passed; strict all-features Clippy passed; Windows GNU daemon cross-check passed. Updated remote CI and actual Windows desktop runtime remain pending.
 - [ ] Verify actual Linux/Windows physical pairing, input, cable/Wi-Fi failures, clipboard/files, shared screen geometry, multi-device removal/rejoin and custom shortcut.
 - [ ] Finish file retry UX (current failure is displayed and paths can be selected again; one-click restaging of asynchronous failure is not implemented).
 - [ ] Installer and lifecycle clean-machine acceptance, check SignPath approval, verify actual signatures.
@@ -53,4 +53,4 @@ This is the ordered fix plan for Codex, Antigravity or another implementation ag
 - [ ] Scope and implement optional later feature decisions in 08 with approval where required.
 - [ ] Fix or revisit Nix Intel macOS cache failure when macOS work resumes; current user deferred Mac work.
 
-The user reported 8% of the five-hour quota remaining at the end of the implementation batch. Stop here for handoff rather than start release/lifecycle changes without time for review. Branch `fix/desktop-reliability` holds the commits locally; no new release, push, installation or pairing reset was performed. Pre-existing untracked design ZIPs and the macOS roadmap were preserved.
+The follow-up release preparation adds [the manual v0.11.3 acceptance checklist](../../testing/v0.11.3-desktop-acceptance.md), [Antigravity continuation prompt](CONTINUE_WITH_ANTIGRAVITY.md), and an automatic Linux upgrade shutdown after staging the verified package. Remaining work is the manual desktop acceptance, final remote CI, retry UX improvements, signing, actual performance measurement, and approved optional extensions. Pre-existing design ZIPs are preserved. No installation or pairing reset was performed.
