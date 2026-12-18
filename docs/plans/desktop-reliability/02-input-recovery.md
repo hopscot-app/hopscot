@@ -22,3 +22,10 @@ Capture, outgoing DTLS, entry acknowledgement, held-input state and incoming emu
 ## Acceptance
 
 Run scoped Linux tests and Windows build/test commands in README/AGENTS. Capture/emulation dummy tests must cover late ACK and loss without user movement. Real laptop matrix: two-way crossing Linux↔Windows and Windows↔Windows, hold key and mouse then remove Wi-Fi/cable, measure return, peer process exit, sleep/wake, permission revoked, monitor disconnect, Windows elevated window and re-enable. Confirm cursor visibility, no held keys/buttons, and local control after every failure. Keep current emergency shortcut as fallback; test custom and default shortcuts.
+
+## Implementation progress
+
+- Incoming queued ACK/Leave events carry the originating DTLS connection and are accepted only for the current association; a stale close is ignored if a replacement is installed. No wire change.
+- Capture session exit now performs release before backend termination, resets acknowledgement, landing and state bookkeeping, and avoids warming when canceled. EIS stops forwarding along the old edge when activation ends.
+- New connection regression test covers replaced association ACK, Leave and Closed events. Scoped connection tests: 6 passed. Full scoped Linux workspace after these changes: 92 passed, 1 ignored, 0 failed (all seven acceptance tests passed).
+- Physical Windows and KDE emergency shortcut, disconnect and held-input release are still pending. No OS-level hardware guarantees are asserted.
