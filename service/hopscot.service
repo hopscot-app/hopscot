@@ -8,6 +8,7 @@ BindsTo=graphical-session.target
 [Service]
 ExecStart=/usr/bin/hopscot daemon
 Restart=on-failure
+KillSignal=SIGINT
 
 [Install]
 WantedBy=graphical-session.target

@@ -61,7 +61,7 @@ stop_installed() {
         [[ -z $(installed_pids "$name") ]] && return
         sleep 0.1
     done
-    die "Could not stop $name. Close it and retry the uninstall."
+    die "Could not stop $name. Close it and retry setup."
 }
 
 mkdir -p -- "$app"
@@ -99,10 +99,6 @@ if $uninstall; then
     exit 0
 fi
 
-if [[ -n $(installed_pids hopscot-ui) || -n $(installed_pids hopscot) ]]; then
-    die "Quit Hopscot and stop its daemon before running setup."
-fi
-
 payload=
 if ! $from_release && [[ -n ${BASH_SOURCE[0]:-} ]]; then
     script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -125,7 +121,7 @@ else
         aarch64) name=hopscot-linux-arm64 ;;
         *) die "This Linux architecture has no prebuilt Hopscot package." ;;
     esac
-    base=https://github.com/revanthlol/hopscot/releases
+    base=https://github.com/hopscot-app/hopscot/releases
     if [[ -n $tag ]]; then
         base="$base/download/$tag"
     else
@@ -155,7 +151,7 @@ fi
 version=$(mktemp -d "$app/version.XXXXXXXX")
 install -m755 "$daemon" "$gui" "$version/"
 install -m644 "$payload/LICENSE" "$payload/README.md" "$version/"
-install -Dm644 "$icon_source" "$icon"
+install -m644 "$icon_source" "$version/$app_id.svg"
 mkdir -p -- "$bin" "$(dirname -- "$entry")" "$(dirname -- "$unit")"
 python3 - "$payload/$app_id.desktop" "$version/$app_id.desktop" "$app/current/hopscot-ui" <<'PY'
 import sys
@@ -170,6 +166,10 @@ Path(destination).write_text("\n".join(
 PY
 sed 's|^ExecStart=.*|ExecStart=%h/.local/bin/hopscot daemon|' "$unit_source" > "$version/hopscot.service"
 
+# Prepare and verify the new payload before interrupting installed sharing.
+stop_installed hopscot-ui TERM
+stop_installed hopscot INT
+install -Dm644 "$version/$app_id.svg" "$icon"
 ln -s -- "${version##*/}" "$version/next"
 mv -Tf -- "$version/next" "$app/current"
 for executable in hopscot hopscot-ui; do
