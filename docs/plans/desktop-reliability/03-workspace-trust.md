@@ -19,3 +19,12 @@ Code pairing persists trust/client state in `Service::persist_pairing`, then add
 ## Acceptance
 
 Run matching root workspace tests and GUI tests. Add focused regressions for persistence and identity cases that existing cases miss; run existing `three_computer_workspace_invites_moves_and_revokes_everywhere` and `saved_layout_retries_when_peer_returns`. On actual laptops (third computer if available), verify all device resolutions, per-edge crossings, layout convergence, removal and reconnection. Report blocked hardware separately. No protocol/crypto changes without approval.
+
+## Implementation progress
+
+- ClientManager now resolves a single map of verified code-paired identities. Explicit fingerprints take precedence over legacy address matches; ambiguous routes and duplicate identities are rejected. Clipboard UI, workspace, file recipient and profile lookup use the same result. Discovery remains a route hint.
+- A pairing updates exactly the chosen client record and rejects duplicate/ambiguous records rather than rewriting clients that happen to share the same address fields.
+- An explicit, locally saved code pairing missing its workspace record is recovered only after an authenticated DeviceInfo response from the peer, proving both daemons recognize the pairing. Skip active pairing, existing member records and local revocation. Tombstoned members are never revived by this recovery path.
+- All surviving members can deliver the removed target's own tombstone even if the original removal author is offline. Existing authorization checks and restricted record delivery remain.
+- Regression: two local daemon processes, restart one with its workspace record deliberately removed from the temporary paired config; membership recovered and persisted. Three-daemon scenario now also removes an offline device, stops the original remover and verifies the surviving member delivers revocation after restart. Both focused scenarios passed. Scoped root workspace run: 94 passed, 1 ignored, 0 failed, including all eight acceptance tests; the updated offline-author scenario was run separately afterward.
+- Remaining: physical three-device validation, monitor-resolution changes and concurrent layouts in the desktop. The existing replication bookkeeping remains in the daemon/workspace module because moving fields alone would not deepen its behavior.

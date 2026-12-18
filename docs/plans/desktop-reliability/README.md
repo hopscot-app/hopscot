@@ -10,8 +10,8 @@ This is the ordered fix plan for Codex, Antigravity or another implementation ag
 |---|---|---|
 | 01 | [CI and pairing reliability](01-ci-and-pairing.md) | Implemented; Windows runtime/CI verification pending |
 | 02 | [Input handoff and recovery](02-input-recovery.md) | Targeted fixes implemented; physical verification pending |
-| 03 | [Paired identity and workspace replication](03-workspace-trust.md) | In progress |
-| 04 | [Network diagnostics and direct Ethernet](04-network.md) | Planned |
+| 03 | [Paired identity and workspace replication](03-workspace-trust.md) | Targeted fixes implemented; physical verification pending |
+| 04 | [Network diagnostics and direct Ethernet](04-network.md) | In progress |
 | 05 | [Clipboard and file transfer](05-sharing.md) | Planned |
 | 06 | [Installation, lifecycle and signing](06-release-lifecycle.md) | Planned |
 | 07 | [Performance, accessibility and visuals](07-performance-and-visuals.md) | Planned |
