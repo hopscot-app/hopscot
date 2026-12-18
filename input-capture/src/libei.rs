@@ -586,6 +586,8 @@ async fn do_capture_session(
                         },
                     };
 
+                    // Stop forwarding queued EIS input as soon as this activation ends.
+                    current_pos.set(None);
                     release_capture(input_capture, session, activated, pos, barrier_rect, fraction).await?;
 
                 }

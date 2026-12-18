@@ -50,7 +50,7 @@ const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 const INPUT_SEND_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub(crate) enum ConnectionEvent {
-    Message(ProtoEvent),
+    Message(ProtoEvent, Arc<dyn Conn + Send + Sync>),
     Closed,
 }
 
@@ -201,6 +201,20 @@ impl LanMouseConnection {
 
     pub(crate) async fn recv(&mut self) -> (ClientHandle, ConnectionEvent) {
         self.recv_rx.recv().await.expect("channel closed")
+    }
+
+    pub(crate) async fn event_is_current(
+        &self,
+        handle: ClientHandle,
+        event: &ConnectionEvent,
+    ) -> bool {
+        let connections = self.conns.lock().await;
+        match event {
+            ConnectionEvent::Message(_, source) => connections
+                .get(&handle)
+                .is_some_and(|current| Arc::ptr_eq(current, source)),
+            ConnectionEvent::Closed => !connections.contains_key(&handle),
+        }
     }
 
     pub(crate) fn supports_enter_at(&self, handle: ClientHandle) -> bool {
@@ -532,7 +546,7 @@ async fn receive_loop(
                         }
                     }
                     event => tx
-                        .send((handle, ConnectionEvent::Message(event)))
+                        .send((handle, ConnectionEvent::Message(event, conn.clone())))
                         .expect("channel closed"),
                 }
             }
@@ -580,6 +594,53 @@ async fn disconnect(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn queued_events_from_a_replaced_connection_are_ignored() {
+        let (rejected_tx, _) = channel();
+        let clients = ClientManager::default();
+        let handle = clients.add_client();
+        let connection = LanMouseConnection::new(
+            Certificate::generate_self_signed(vec!["ignored".to_owned()]).unwrap(),
+            clients,
+            Default::default(),
+            rejected_tx,
+        );
+        let (old, _) = webrtc_util::conn::conn_pipe::pipe();
+        let (new, _) = webrtc_util::conn::conn_pipe::pipe();
+        let old: Arc<dyn Conn + Send + Sync> = Arc::new(old);
+        let new: Arc<dyn Conn + Send + Sync> = Arc::new(new);
+        connection.conns.lock().await.insert(handle, new.clone());
+        assert!(
+            !connection
+                .event_is_current(
+                    handle,
+                    &ConnectionEvent::Message(ProtoEvent::Ack(0), old.clone())
+                )
+                .await
+        );
+        assert!(
+            !connection
+                .event_is_current(handle, &ConnectionEvent::Message(ProtoEvent::Leave(0), old))
+                .await
+        );
+        assert!(
+            !connection
+                .event_is_current(handle, &ConnectionEvent::Closed)
+                .await
+        );
+        assert!(
+            connection
+                .event_is_current(handle, &ConnectionEvent::Message(ProtoEvent::Ack(0), new))
+                .await
+        );
+        connection.conns.lock().await.remove(&handle);
+        assert!(
+            connection
+                .event_is_current(handle, &ConnectionEvent::Closed)
+                .await
+        );
+    }
 
     #[tokio::test]
     async fn expired_connection_notifies_capture_without_more_input() {

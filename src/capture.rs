@@ -355,12 +355,18 @@ impl CaptureTask {
             return Err(e.into());
         }
 
-        let r = self.do_capture_session(&mut capture).await;
-
-        // FIXME replace with async drop when stabilized
-        capture.terminate().await?;
-
-        r
+        let result = self.do_capture_session(&mut capture).await;
+        // Shutdown and backend errors must use the same release path as a lost peer.
+        let release = if self.active_client.is_some() {
+            self.release_capture(&mut capture).await
+        } else {
+            Ok(())
+        };
+        let terminate = capture.terminate().await;
+        result?;
+        release?;
+        terminate?;
+        Ok(())
     }
 
     async fn create_captures(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
@@ -402,6 +408,9 @@ impl CaptureTask {
                     None => return Ok(()),
                 },
                 (handle, event) = self.conn.recv() => {
+                    if !self.conn.event_is_current(handle, &event).await {
+                        continue;
+                    }
                     if let Some(active) = self.active_client {
                         if handle != active {
                             // we only care about events coming from the client we are currently connected to
@@ -412,7 +421,7 @@ impl CaptureTask {
 
                     match event {
                         // connection acknowlegded => set state to Sending
-                        ConnectionEvent::Message(ProtoEvent::Ack(_)) if self.active_client == Some(handle) => {
+                        ConnectionEvent::Message(ProtoEvent::Ack(_), _) if self.active_client == Some(handle) => {
                             log::info!("client {handle} acknowledged the connection!");
                             if self.state != State::Sending {
                                 self.ack_deadline = None;
@@ -428,7 +437,7 @@ impl CaptureTask {
                             log::info!("releasing capture: peer connection closed");
                             self.release_capture(capture).await?;
                         }
-                        ConnectionEvent::Message(ProtoEvent::Leave(serial)) if self.active_client == Some(handle) => {
+                        ConnectionEvent::Message(ProtoEvent::Leave(serial), _) if self.active_client == Some(handle) => {
                             log::info!("releasing capture: left remote client device region");
                             if let Some(active_handle) = self.active_client {
                                 let pos = self.get_pos(active_handle);
@@ -616,6 +625,8 @@ impl CaptureTask {
         // Restoring the local cursor must not wait for a stalled peer.
         let local_release = capture.release_at(fraction).await;
         self.ack_deadline = None;
+        self.landing_fraction = None;
+        self.state = State::WaitingForAck;
         // If we have an active client, notify them we're leaving
         if let Some(handle) = self.active_client.take() {
             // Surface the leave to the service layer so it can fire
@@ -667,7 +678,7 @@ impl CaptureTask {
             // Stop heartbeats on the old session even if Leave was lost.
             // The receiver watchdog then releases any keys/buttons still held.
             self.conn.close_connection(handle).await;
-            if local_release.is_ok() {
+            if local_release.is_ok() && !self.cancellation_token.is_cancelled() {
                 self.conn.ensure_connection(handle).await;
             }
         }
