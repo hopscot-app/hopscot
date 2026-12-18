@@ -457,6 +457,10 @@ async fn ping_pong(addr: SocketAddr, conn: &dyn Conn, ping_response: &Cell<bool>
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Explicit connection state until the handoff lifecycle is consolidated"
+)]
 async fn receive_loop(
     client_manager: ClientManager,
     handle: ClientHandle,
@@ -636,7 +640,15 @@ mod tests {
             (fingerprint.clone(), "peer".to_owned()),
             (other.clone(), "other".to_owned()),
         ]));
-        assert!(verify_peer(&[cert.clone()], &authorized, &OnceLock::new(), Some(&other)).is_err());
+        assert!(
+            verify_peer(
+                std::slice::from_ref(&cert),
+                &authorized,
+                &OnceLock::new(),
+                Some(&other)
+            )
+            .is_err()
+        );
         assert!(verify_peer(&[cert], &authorized, &OnceLock::new(), Some(&fingerprint)).is_ok());
     }
 

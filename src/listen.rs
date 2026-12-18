@@ -316,16 +316,15 @@ async fn read_loop(
                 dtls_tx
                     .send(ListenEvent::Msg { event, addr })
                     .expect("channel closed");
-                if matches!(event, ProtoEvent::Ping) {
-                    if tokio::time::timeout(
+                if matches!(event, ProtoEvent::Ping)
+                    && tokio::time::timeout(
                         Duration::from_millis(500),
                         design.heartbeat(conn.as_ref()),
                     )
                     .await
                     .is_err()
-                    {
-                        break;
-                    }
+                {
+                    break;
                 }
             }
             Err(e) => {

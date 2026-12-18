@@ -111,6 +111,7 @@ impl Default for EdgeLightSettings {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
+#[allow(clippy::manual_non_exhaustive)] // Keep accepting retired two_portals in saved profiles.
 pub struct CrossingPreset {
     pub style: CrossingStyle,
     pub aperture: ApertureSettings,

@@ -55,13 +55,10 @@ mod unix_cli_ipc_acceptance {
         fs,
         net::{IpAddr, Ipv4Addr, SocketAddr},
         path::PathBuf,
-        sync::{
-            Mutex,
-            atomic::{AtomicU64, Ordering},
-        },
+        sync::atomic::{AtomicU64, Ordering},
     };
 
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     static SEQ: AtomicU64 = AtomicU64::new(0);
 
     struct ScopedRuntimeDir {
@@ -150,7 +147,7 @@ mod unix_cli_ipc_acceptance {
 
     #[tokio::test]
     async fn cli_transfer_commands_round_trip_and_ignore_unsolicited_transfer_updated() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = ENV_LOCK.lock().await;
         let _runtime = ScopedRuntimeDir::new();
         let cwd = std::env::current_dir().unwrap();
 

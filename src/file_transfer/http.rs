@@ -267,6 +267,10 @@ impl Drop for UploadLease<'_> {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep the validated upload inputs explicit"
+)]
 async fn upload_body(
     service: &FileTransfer,
     peer: &str,

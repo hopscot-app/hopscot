@@ -37,6 +37,7 @@ const DONE: u8 = 4;
 const SAVED: u8 = 5;
 const ACK: u8 = 6;
 const SAVE_FAILED: u8 = 7;
+const AUTH_REJECTED: u8 = 8;
 const RETRY: Duration = Duration::from_millis(250);
 const CONFIRM_LEN: usize = 64;
 const OFFER_LEN: usize = BIG_Y_BYTES + 2;
@@ -150,6 +151,10 @@ where
     .await
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Explicit pairing context and persistence callback"
+)]
 async fn host_with_lifetime<F, Fut>(
     bind: SocketAddr,
     cert: Certificate,
@@ -177,6 +182,10 @@ where
     result
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Explicit pairing context and persistence callback"
+)]
 async fn listen_for_peer<F, Fut>(
     listener: &impl Listener,
     cert: &Certificate,
@@ -206,7 +215,7 @@ where
         let result = tokio::select! {
             biased;
             _ = cancel.cancelled() => Err(if saved.load(Ordering::Relaxed) { PairError::SavedUnconfirmed } else { PairError::Canceled }),
-            _ = tokio::time::sleep(ATTEMPT_TIMEOUT) => Err(if saved.load(Ordering::Relaxed) { PairError::SavedUnconfirmed } else { PairError::TimedOut }),
+            _ = tokio::time::sleep_until(deadline.min(Instant::now() + ATTEMPT_TIMEOUT)) => Err(if saved.load(Ordering::Relaxed) { PairError::SavedUnconfirmed } else { PairError::TimedOut }),
             result = exchange(&*conn, addr, cert, input_port, resolution, code, false, persist, &saved) => result,
         };
         let _ = timeout(Duration::from_millis(250), conn.close()).await;
@@ -267,6 +276,10 @@ where
     result
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Explicit pairing context and persistence callback"
+)]
 async fn exchange<F, Fut>(
     conn: &(dyn Conn + Send + Sync),
     addr: SocketAddr,
@@ -349,9 +362,19 @@ where
             .initiator_process_message::<InputPort>(reply[..OFFER_LEN].to_vec())
             .map_err(|_| PairError::Authentication)?;
         let tag = negotiation.tag();
-        let mut key = negotiation
-            .verify_tag(&reply[OFFER_LEN..])
-            .map_err(|_| PairError::Authentication)?;
+        let mut key = match negotiation.verify_tag(&reply[OFFER_LEN..]) {
+            Ok(key) => key,
+            Err(_) => {
+                // Let the host close the attempt before dropping the UDP socket.
+                // Late datagrams to a closed port can terminate the Windows listener.
+                let _ = timeout(
+                    Duration::from_secs(2),
+                    send_until(conn, AUTH_REJECTED, &[], AUTH_REJECTED),
+                )
+                .await;
+                return Err(PairError::Authentication);
+            }
+        };
         key.zeroize();
         let peer_profile = send_until(conn, CONFIRM, &tag, DONE).await?;
         let peer = make_peer(peer_port, &peer_profile)?;
@@ -449,6 +472,9 @@ async fn receive_kind(conn: &DTLSConn, kind: u8) -> Result<Vec<u8>, PairError> {
         }
         if buf[4] == SAVE_FAILED {
             return Err(PairError::PeerPersistence);
+        }
+        if buf[4] == AUTH_REJECTED {
+            return Err(PairError::Authentication);
         }
         if buf[4] == kind {
             return Ok(buf[5..len].to_vec());
@@ -597,7 +623,7 @@ mod tests {
                 None,
                 Zeroizing::new(wrong.to_owned()),
                 CancellationToken::new(),
-                |_| async { Ok(()) },
+                |_| async { panic!("wrong code must never persist a peer") },
             )
             .await;
             assert!(

@@ -208,7 +208,7 @@ fn preset_frame(preset: CrossingPreset) -> Option<Vec<u8>> {
         let mut value = toml::Value::try_from(preset).ok()?;
         let table = value.as_table_mut()?;
         let selected = table.get("style")?.as_str()?.to_owned();
-        table.retain(|key, _| key == "style" || key == &selected);
+        table.retain(|key, _| key == "style" || key == selected);
         text = toml::to_string(&value).ok()?;
     }
     if text.len() >= MAX_FRAME {
@@ -225,7 +225,7 @@ fn preset_toml_bounded(preset: CrossingPreset) -> Option<String> {
         let mut value = toml::Value::try_from(preset).ok()?;
         let table = value.as_table_mut()?;
         let selected = table.get("style")?.as_str()?.to_owned();
-        table.retain(|key, _| key == "style" || key == &selected);
+        table.retain(|key, _| key == "style" || key == selected);
         text = toml::to_string(&value).ok()?;
     }
     (text.len() < MAX_FRAME - 160).then_some(text)
@@ -463,8 +463,10 @@ mod tests {
         ])));
         let mut host_policy = Policy::default();
         host_policy.record_pairing("child", true);
-        let mut settings = CrossingSettings::default();
-        settings.mode = CrossingMode::Shared;
+        let mut settings = CrossingSettings {
+            mode: CrossingMode::Shared,
+            ..Default::default()
+        };
         settings.shared.style = CrossingStyle::Beam;
 
         // Before host approves follower, export is refused

@@ -74,6 +74,10 @@ impl Workspace {
 
     /// An invitation is authenticated separately by CPace. Existing positions
     /// survive re-pairing, and a new screen is placed at an unused edge.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Two explicit authenticated peer profiles"
+    )]
     pub(crate) fn pair(
         &mut self,
         local_key: &str,

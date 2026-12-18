@@ -305,7 +305,7 @@ impl Clipboard {
                 result = conn.recv(&mut buffer) => {
                     let Ok(size) = result else { return; };
                     if !self.allows(&peer) { return; }
-                    if &buffer[..size] == WAIT {
+                    if buffer[..size] == WAIT {
                         return;
                     }
                     match Frame::parse(&buffer[..size]) {

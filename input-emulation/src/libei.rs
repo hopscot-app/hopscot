@@ -39,10 +39,12 @@ use crate::error::EmulationError;
 
 use super::{Edge, Emulation, EmulationHandle, error::LibeiEmulationCreationError};
 
+type AbsoluteDevice = (ei::Device, PointerAbsolute, (u32, u32, u32, u32));
+
 #[derive(Clone, Default)]
 struct Devices {
     pointer: Arc<RwLock<Option<(ei::Device, ei::Pointer)>>>,
-    absolute: Arc<RwLock<Option<(ei::Device, PointerAbsolute, (u32, u32, u32, u32))>>>,
+    absolute: Arc<RwLock<Option<AbsoluteDevice>>>,
     scroll: Arc<RwLock<Option<(ei::Device, ei::Scroll)>>>,
     button: Arc<RwLock<Option<(ei::Device, ei::Button)>>>,
     keyboard: Arc<RwLock<Option<(ei::Device, ei::Keyboard)>>>,

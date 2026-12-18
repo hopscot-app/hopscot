@@ -11,10 +11,12 @@ use lan_mouse_ipc::{ClientConfig, ClientHandle, ClientState, Position};
 
 use crate::config::ConfigClient;
 
+type DiscoveredPeers = HashMap<ClientHandle, (String, Vec<IpAddr>)>;
+
 #[derive(Clone, Default)]
 pub struct ClientManager {
     clients: Rc<RefCell<Slab<(ClientConfig, ClientState)>>>,
-    discovered: Rc<RefCell<HashMap<ClientHandle, (String, Vec<IpAddr>)>>>,
+    discovered: Rc<RefCell<DiscoveredPeers>>,
 }
 
 impl ClientManager {

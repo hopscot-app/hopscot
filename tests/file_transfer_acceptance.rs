@@ -998,8 +998,10 @@ async fn bidirectional_arrangement_and_shared_crossing_sync() {
     }
 
     // Shared crossing approval on both sides, then Bob (pairing owner) pushes to Alice immediately
-    let mut settings = input_emulation::CrossingSettings::default();
-    settings.mode = input_emulation::CrossingMode::Shared;
+    let mut settings = input_emulation::CrossingSettings {
+        mode: input_emulation::CrossingMode::Shared,
+        ..Default::default()
+    };
     settings.shared.style = input_emulation::CrossingStyle::Beam;
     let shared_json = serde_json::to_value(settings).unwrap();
 

@@ -363,7 +363,7 @@ impl Pattern {
             3.0 + depth
                 * motion
                 * (PI * i as f32 / count as f32).sin().max(0.0).powf(0.7)
-                * if i % 2 == 0 { 0.64 } else { 1.0 }
+                * if i.is_multiple_of(2) { 0.64 } else { 1.0 }
         };
         for i in 0..count {
             let a = -span + i as f32 * step + if i < count / 2 { -gap } else { gap };

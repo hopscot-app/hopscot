@@ -1328,9 +1328,15 @@ mod tests {
         assert_eq!(d.clipboard_state(false), ClipboardState::Waiting);
         d.online = false;
         assert_eq!(d.clipboard_state(false), ClipboardState::PeerOffline);
+        assert_eq!(d.status(false), "Offline");
         d.handle = Some(0);
-        assert_eq!(d.status(false), "Idle");
+        assert_eq!(d.status(false), "Paired");
         assert_eq!(d.status(true), "Paused");
+        d.online = true;
+        d.input_ready = false;
+        assert_eq!(d.status(false), "Input unavailable");
+        d.adjacent = false;
+        assert_eq!(d.status(false), "Connected");
         d.local_clipboard = false;
         assert_eq!(d.clipboard_state(false), ClipboardState::Off);
     }

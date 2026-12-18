@@ -189,117 +189,6 @@ pub async fn run(args: CliArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fingerprint_command_is_available_for_console_pairing() {
-        assert!(CliArgs::try_parse_from(["hopscot-cli", "fingerprint"]).is_ok());
-    }
-
-    #[test]
-    fn transfer_send_requires_and_resolves_paths() {
-        let args = ["hopscot-cli", "transfer", "send", "peer", "127.0.0.1:4242"];
-        assert!(CliArgs::try_parse_from(args).is_err());
-        let cli =
-            CliArgs::try_parse_from(args.into_iter().chain(["first file", "folder"])).unwrap();
-        let CliSubcommand::Transfer { command } = cli.command else {
-            panic!("expected a transfer command");
-        };
-        let TransferCommand::Send { paths, .. } = command.into_request().unwrap() else {
-            panic!("expected a send request");
-        };
-        assert!(paths.iter().all(|path| path.is_absolute()));
-        assert!(paths[0].ends_with("first file"));
-        assert!(paths[1].ends_with("folder"));
-    }
-
-    #[test]
-    fn transfer_status_and_control_commands_parse() {
-        for (args, expected) in [
-            (
-                vec!["hopscot-cli", "transfer", "status"],
-                TransferArgs::Status,
-            ),
-            (vec!["hopscot-cli", "transfer", "list"], TransferArgs::List),
-            (
-                vec!["hopscot-cli", "transfer", "disable"],
-                TransferArgs::Disable,
-            ),
-            (
-                vec!["hopscot-cli", "transfer", "accept", "abc"],
-                TransferArgs::Accept { id: "abc".into() },
-            ),
-            (
-                vec!["hopscot-cli", "transfer", "decline", "abc"],
-                TransferArgs::Decline { id: "abc".into() },
-            ),
-            (
-                vec!["hopscot-cli", "transfer", "cancel", "abc"],
-                TransferArgs::Cancel { id: "abc".into() },
-            ),
-        ] {
-            let cli = CliArgs::try_parse_from(args).unwrap();
-            assert_eq!(cli.command, CliSubcommand::Transfer { command: expected });
-        }
-    }
-
-    #[tokio::test]
-    async fn transfer_reply_ignores_unsolicited_transfer_updated() {
-        let status = TransferStatus {
-            id: "0123456789abcdef0123456789abcdef".into(),
-            peer: "peer".into(),
-            state: lan_mouse_ipc::TransferState::Incoming,
-            total: 42,
-            received: 0,
-            files: 1,
-            names: vec!["notes.txt".into()],
-            detail: None,
-            local: None,
-        };
-        let mut events = futures::stream::iter([
-            Ok(FrontendEvent::TransferUpdated {
-                receiver: TransferReceiverState {
-                    enabled: true,
-                    directory: Some(PathBuf::from("/tmp")),
-                },
-                transfers: vec![],
-            }),
-            Ok(FrontendEvent::FileTransfer(Ok(vec![status.clone()]))),
-        ]);
-        let reply = read_transfer_reply(&mut events).await.unwrap();
-        assert_eq!(reply, vec![status]);
-    }
-
-    #[tokio::test]
-    async fn transfer_state_and_drain_sync_handle_transfer_updated() {
-        let receiver_state = TransferReceiverState {
-            enabled: true,
-            directory: Some(PathBuf::from("/tmp/rx")),
-        };
-        let mut events = futures::stream::iter([Ok(FrontendEvent::TransferUpdated {
-            receiver: receiver_state.clone(),
-            transfers: vec![],
-        })]);
-        let (receiver, transfers) = read_transfer_state(&mut events).await.unwrap();
-        assert_eq!(receiver, receiver_state);
-        assert!(transfers.is_empty());
-
-        let mut sync_events = futures::stream::iter([
-            Ok(FrontendEvent::PublicKeyFingerprint("local-fp".into())),
-            Ok(FrontendEvent::TransferUpdated {
-                receiver: receiver_state,
-                transfers: vec![],
-            }),
-            Ok(FrontendEvent::AuthorizedUpdated(Default::default())),
-        ]);
-        let fp = drain_sync(&mut sync_events).await.unwrap();
-        assert_eq!(fp.as_deref(), Some("local-fp"));
-        assert!(sync_events.next().await.is_none());
-    }
-}
-
 async fn drain_sync<S>(rx: &mut S) -> Result<Option<String>, CliError>
 where
     S: futures::Stream<Item = Result<FrontendEvent, IpcError>> + Unpin,
@@ -347,12 +236,12 @@ where
 {
     tokio::time::timeout(Duration::from_secs(10), async {
         while let Some(event) = rx.next().await {
-            match event? {
-                FrontendEvent::TransferUpdated {
-                    receiver,
-                    transfers,
-                } => return Ok((receiver, transfers)),
-                _ => {}
+            if let FrontendEvent::TransferUpdated {
+                receiver,
+                transfers,
+            } = event?
+            {
+                return Ok((receiver, transfers));
             }
         }
         Err(CliError::ResponseTimeout)
@@ -670,4 +559,115 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
     }
     let _ = tx.shutdown().await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fingerprint_command_is_available_for_console_pairing() {
+        assert!(CliArgs::try_parse_from(["hopscot-cli", "fingerprint"]).is_ok());
+    }
+
+    #[test]
+    fn transfer_send_requires_and_resolves_paths() {
+        let args = ["hopscot-cli", "transfer", "send", "peer", "127.0.0.1:4242"];
+        assert!(CliArgs::try_parse_from(args).is_err());
+        let cli =
+            CliArgs::try_parse_from(args.into_iter().chain(["first file", "folder"])).unwrap();
+        let CliSubcommand::Transfer { command } = cli.command else {
+            panic!("expected a transfer command");
+        };
+        let TransferCommand::Send { paths, .. } = command.into_request().unwrap() else {
+            panic!("expected a send request");
+        };
+        assert!(paths.iter().all(|path| path.is_absolute()));
+        assert!(paths[0].ends_with("first file"));
+        assert!(paths[1].ends_with("folder"));
+    }
+
+    #[test]
+    fn transfer_status_and_control_commands_parse() {
+        for (args, expected) in [
+            (
+                vec!["hopscot-cli", "transfer", "status"],
+                TransferArgs::Status,
+            ),
+            (vec!["hopscot-cli", "transfer", "list"], TransferArgs::List),
+            (
+                vec!["hopscot-cli", "transfer", "disable"],
+                TransferArgs::Disable,
+            ),
+            (
+                vec!["hopscot-cli", "transfer", "accept", "abc"],
+                TransferArgs::Accept { id: "abc".into() },
+            ),
+            (
+                vec!["hopscot-cli", "transfer", "decline", "abc"],
+                TransferArgs::Decline { id: "abc".into() },
+            ),
+            (
+                vec!["hopscot-cli", "transfer", "cancel", "abc"],
+                TransferArgs::Cancel { id: "abc".into() },
+            ),
+        ] {
+            let cli = CliArgs::try_parse_from(args).unwrap();
+            assert_eq!(cli.command, CliSubcommand::Transfer { command: expected });
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_reply_ignores_unsolicited_transfer_updated() {
+        let status = TransferStatus {
+            id: "0123456789abcdef0123456789abcdef".into(),
+            peer: "peer".into(),
+            state: lan_mouse_ipc::TransferState::Incoming,
+            total: 42,
+            received: 0,
+            files: 1,
+            names: vec!["notes.txt".into()],
+            detail: None,
+            local: None,
+        };
+        let mut events = futures::stream::iter([
+            Ok(FrontendEvent::TransferUpdated {
+                receiver: TransferReceiverState {
+                    enabled: true,
+                    directory: Some(PathBuf::from("/tmp")),
+                },
+                transfers: vec![],
+            }),
+            Ok(FrontendEvent::FileTransfer(Ok(vec![status.clone()]))),
+        ]);
+        let reply = read_transfer_reply(&mut events).await.unwrap();
+        assert_eq!(reply, vec![status]);
+    }
+
+    #[tokio::test]
+    async fn transfer_state_and_drain_sync_handle_transfer_updated() {
+        let receiver_state = TransferReceiverState {
+            enabled: true,
+            directory: Some(PathBuf::from("/tmp/rx")),
+        };
+        let mut events = futures::stream::iter([Ok(FrontendEvent::TransferUpdated {
+            receiver: receiver_state.clone(),
+            transfers: vec![],
+        })]);
+        let (receiver, transfers) = read_transfer_state(&mut events).await.unwrap();
+        assert_eq!(receiver, receiver_state);
+        assert!(transfers.is_empty());
+
+        let mut sync_events = futures::stream::iter([
+            Ok(FrontendEvent::PublicKeyFingerprint("local-fp".into())),
+            Ok(FrontendEvent::TransferUpdated {
+                receiver: receiver_state,
+                transfers: vec![],
+            }),
+            Ok(FrontendEvent::AuthorizedUpdated(Default::default())),
+        ]);
+        let fp = drain_sync(&mut sync_events).await.unwrap();
+        assert_eq!(fp.as_deref(), Some("local-fp"));
+        assert!(sync_events.next().await.is_none());
+    }
 }
