@@ -74,12 +74,17 @@ struct ConfigToml {
     clipboard_peer: Option<crate::clipboard::Peer>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     clipboard_pairings: HashMap<String, String>,
+    #[serde(default)]
+    workspace: crate::workspace::Workspace,
+    #[serde(default)]
+    workspace_disabled: HashSet<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
 struct TomlClient {
     hostname: Option<String>,
     device_info: Option<lan_mouse_ipc::DeviceInfo>,
+    paired_fingerprint: Option<String>,
     host_name: Option<String>,
     ips: Option<Vec<IpAddr>>,
     port: Option<u16>,
@@ -290,6 +295,7 @@ pub struct ConfigClient {
     pub ips: HashSet<IpAddr>,
     pub hostname: Option<String>,
     pub device_info: Option<lan_mouse_ipc::DeviceInfo>,
+    pub paired_fingerprint: Option<String>,
     pub port: u16,
     pub pos: Position,
     pub offset: f32,
@@ -316,6 +322,7 @@ impl From<TomlClient> for ConfigClient {
             ips,
             hostname,
             device_info: toml.device_info,
+            paired_fingerprint: toml.paired_fingerprint,
             port,
             pos,
             offset,
@@ -346,6 +353,7 @@ impl From<ConfigClient> for TomlClient {
         Self {
             hostname,
             device_info: client.device_info,
+            paired_fingerprint: client.paired_fingerprint,
             host_name,
             ips,
             port,
@@ -370,7 +378,7 @@ pub enum ConfigError {
     Watcher(#[from] notify::Error),
 }
 
-const DEFAULT_RELEASE_KEYS: [scancode::Linux; 4] =
+pub(crate) const DEFAULT_RELEASE_KEYS: [scancode::Linux; 4] =
     [KeyLeftCtrl, KeyLeftShift, KeyLeftMeta, KeyLeftAlt];
 
 impl Config {
@@ -586,11 +594,18 @@ impl Config {
             .unwrap_or(Vec::from_iter(DEFAULT_RELEASE_KEYS.iter().cloned()))
     }
 
+    pub(crate) fn save_release_bind(&mut self, keys: Vec<scancode::Linux>) -> Result<(), io::Error> {
+        let previous = self.config_toml.clone();
+        self.config_toml.get_or_insert_with(Default::default).release_bind = Some(keys);
+        if let Err(error) = self.write_back() {
+            self.config_toml = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     /// set configured clients
     pub fn set_clients(&mut self, clients: Vec<ConfigClient>) {
-        if clients.is_empty() {
-            return;
-        }
         if self.config_toml.is_none() {
             self.config_toml = Some(Default::default());
         }
@@ -666,6 +681,75 @@ impl Config {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// Older releases retained an empty client's last serialized entry and
+    /// its pairing lookup even after authorization had been revoked.
+    pub(crate) fn prune_revoked_clients(&mut self) -> io::Result<()> {
+        let authorized = self.authorized_fingerprints();
+        let stale: Vec<_> = self.clipboard_pairings().into_iter().flatten()
+            .filter(|(_, key)| !authorized.contains_key(*key)).map(|(address,key)|(address.clone(),key.clone())).collect();
+        if stale.is_empty() { return Ok(()); }
+        let old = self.config_toml.clone();
+        let clients = self.clients().into_iter().filter(|client| {
+            !stale.iter().any(|(address,key)| client.paired_fingerprint.as_ref() == Some(key)
+                || client.paired_fingerprint.is_none() && address.parse::<std::net::SocketAddr>().is_ok_and(|addr| client.port == addr.port() && (client.ips.contains(&addr.ip()) || client.hostname.as_deref().and_then(|host|host.parse::<IpAddr>().ok())==Some(addr.ip()))))
+        }).collect();
+        self.set_clients(clients);
+        for (_,key) in stale { self.forget_pairing(&key); }
+        if let Err(error) = self.write_back() { self.config_toml=old; return Err(error); }
+        Ok(())
+    }
+
+    pub(crate) fn workspace(&self) -> crate::workspace::Workspace {
+        self.config_toml.as_ref().map(|config| config.workspace.clone()).unwrap_or_default()
+    }
+
+    pub(crate) fn set_workspace(&mut self, workspace: crate::workspace::Workspace) {
+        self.config_toml.get_or_insert_with(Default::default).workspace = workspace;
+    }
+
+    pub(crate) fn trust_workspace_member(&mut self, fingerprint: &str, address: std::net::SocketAddr) {
+        let config = self.config_toml.get_or_insert_with(Default::default);
+        let policy = config.crossing_effect_sync.get_or_insert_with(Default::default);
+        if !policy.has_pairing(fingerprint) { policy.record_pairing(fingerprint, true); }
+        config.clipboard_pairings.retain(|_, key| key != fingerprint);
+        config.clipboard_pairings.insert(address.to_string(), fingerprint.to_owned());
+    }
+
+    pub(crate) fn workspace_sharing(&self, fingerprint: &str) -> bool {
+        self.config_toml.as_ref().is_none_or(|config| !config.workspace_disabled.contains(fingerprint))
+    }
+
+    pub(crate) fn set_workspace_sharing(&mut self, fingerprint: &str, enabled: bool) {
+        let disabled = &mut self.config_toml.get_or_insert_with(Default::default).workspace_disabled;
+        if enabled { disabled.remove(fingerprint); } else { disabled.insert(fingerprint.to_owned()); }
+    }
+
+    pub(crate) fn save_workspace_state(&mut self, workspace: crate::workspace::Workspace,
+        local_key: &str, clients: Vec<ConfigClient>, keys: HashMap<String,String>) -> io::Result<()> {
+        let old = self.config_toml.clone();
+        self.set_clients(clients);
+        self.set_authorized_keys(keys);
+        let local_removed = workspace.member(local_key).is_some_and(|member| member.removed);
+        for member in workspace.members().filter(|member| member.fingerprint != local_key) {
+            if member.removed || local_removed { self.forget_pairing(&member.fingerprint); }
+            else { self.trust_workspace_member(&member.fingerprint, member.address); }
+        }
+        self.set_workspace(workspace);
+        if let Err(error) = self.write_back() { self.config_toml = old; return Err(error); }
+        Ok(())
+    }
+
+    pub(crate) fn forget_pairing(&mut self, fingerprint: &str) {
+        if let Some(config) = self.config_toml.as_mut() {
+            config.clipboard_pairings.retain(|_, key| key != fingerprint);
+            config.workspace_disabled.remove(fingerprint);
+            if config.clipboard_peer.as_ref().is_some_and(|peer| peer.fingerprint == fingerprint) {
+                config.clipboard_peer = None;
+            }
+            if let Some(policy) = config.crossing_effect_sync.as_mut() { policy.forget_pairing(fingerprint); }
+        }
     }
 
     pub(crate) fn save_pairing(

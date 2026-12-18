@@ -29,6 +29,7 @@ pub(crate) enum ICaptureEvent {
     CaptureBegin(CaptureHandle, Option<u16>),
     /// capture disabled
     CaptureDisabled,
+    CaptureFailed(String),
     /// capture disabled
     CaptureEnabled,
     /// A (new) client was entered.
@@ -297,7 +298,15 @@ impl CaptureTask {
         loop {
             if let Err(e) = self.do_capture().await {
                 log::warn!("input capture exited: {e}");
+                let _ = self.event_tx.send(ICaptureEvent::CaptureFailed(e.to_string()));
             }
+            if let Some(handle) = self.active_client.take() {
+                self.conn.close_connection(handle).await;
+                let _ = self.event_tx.send(ICaptureEvent::ClientLeft(handle, self.entry_fraction.take()));
+            }
+            self.ack_deadline = None;
+            self.landing_fraction = None;
+            self.state = State::WaitingForAck;
             loop {
                 tokio::select! {
                     r = self.request_rx.recv() => match r.expect("channel closed") {
@@ -484,7 +493,8 @@ impl CaptureTask {
         let (handle, event) = event;
         log::trace!("({handle}): {event:?}");
 
-        if capture.keys_pressed(&self.release_bind.borrow()) {
+        if capture.keys_pressed(&self.release_bind.borrow())
+            || capture.keys_pressed(&crate::config::DEFAULT_RELEASE_KEYS) {
             log::info!("releasing capture: release-bind pressed");
             return self.release_capture(capture).await;
         }

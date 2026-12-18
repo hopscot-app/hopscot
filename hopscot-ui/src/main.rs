@@ -64,6 +64,7 @@ struct PairCode {
     ips: Vec<IpAddr>,
     port: u16,
     expires_at: Instant,
+    lifetime: Duration,
 }
 
 #[derive(Clone)]
@@ -96,12 +97,21 @@ struct HopscotApp {
     crossing: Option<arrangement::Crossing>,
     arrangement_sent_at: Option<std::time::Instant>,
     layout_sync: BTreeMap<ClientHandle, lan_mouse_ipc::LayoutSyncOutcome>,
+    workspace_local: Option<lan_mouse_ipc::WorkspaceRect>,
+    workspace_peers: BTreeMap<ClientHandle, lan_mouse_ipc::WorkspaceRect>,
+    workspace_pending: usize,
+    workspace_saving: bool,
+    reported_display: Option<(u32,u32)>,
     layout_sync_in_flight: BTreeSet<ClientHandle>,
     message: Option<String>,
     toast_shown: Option<(String, Instant)>,
     capture_enabled: bool,
     emulation_enabled: bool,
+    capture_error: Option<String>,
+    emulation_error: Option<String>,
     release_bind: Option<Vec<String>>,
+    release_recording: Option<Vec<String>>,
+    release_saving: bool,
     listen_port: u16,
     port_draft: String,
     port_request: Option<u16>,
@@ -138,7 +148,6 @@ struct HopscotApp {
     last_theme_t: f32,
     sidebar_collapsed: bool,
     multi_monitor_preview: bool,
-    peer_resolutions: BTreeMap<ClientHandle, arrangement::Resolution>,
     tray: Option<tray::TrayHandle>,
     close_mode: tray::CloseMode,
     quitting: bool,
@@ -191,12 +200,21 @@ impl HopscotApp {
             crossing: None,
             arrangement_sent_at: None,
             layout_sync: BTreeMap::new(),
+            workspace_local: None,
+            workspace_peers: BTreeMap::new(),
+            workspace_pending: 0,
+            workspace_saving: false,
+            reported_display: None,
             layout_sync_in_flight: BTreeSet::new(),
             message: None,
             toast_shown: None,
             capture_enabled: false,
             emulation_enabled: false,
+            capture_error: None,
+            emulation_error: None,
             release_bind: None,
+            release_recording: None,
+            release_saving: false,
             listen_port: lan_mouse_ipc::DEFAULT_PORT,
             port_draft: lan_mouse_ipc::DEFAULT_PORT.to_string(),
             port_request: None,
@@ -233,7 +251,6 @@ impl HopscotApp {
             last_theme_t: if light_theme { 1.0 } else { 0.0 },
             sidebar_collapsed: false,
             multi_monitor_preview: false,
-            peer_resolutions: BTreeMap::new(),
             tray,
             close_mode,
             quitting: false,
@@ -273,6 +290,11 @@ impl HopscotApp {
                 self.connected = true;
                 self.connection_error = None;
                 self.layout_sync.clear();
+                self.workspace_local = None;
+                self.workspace_peers.clear();
+                self.workspace_pending = 0;
+                self.workspace_saving = false;
+                self.reported_display = None;
                 self.layout_sync_in_flight.clear();
                 self.request(FrontendRequest::GetCapabilities);
             }
@@ -281,7 +303,11 @@ impl HopscotApp {
                 self.port_request = None;
                 self.capture_enabled = false;
                 self.emulation_enabled = false;
+                self.capture_error = None;
+                self.emulation_error = None;
                 self.release_bind = None;
+                self.release_recording = None;
+                self.release_saving = false;
                 self.crossing_design.save_finished(None);
                 self.capabilities = FrontendCapabilities::default();
                 self.clipboard_status = None;
@@ -314,7 +340,11 @@ impl HopscotApp {
                 self.port_request = None;
                 self.capture_enabled = false;
                 self.emulation_enabled = false;
+                self.capture_error = None;
+                self.emulation_error = None;
                 self.release_bind = None;
+                self.release_recording = None;
+                self.release_saving = false;
                 self.crossing_design.save_finished(None);
                 self.capabilities = FrontendCapabilities::default();
                 self.clipboard_status = None;
@@ -391,6 +421,15 @@ impl HopscotApp {
                 self.crossing_design.set_received_shared(received);
                 self.crossing_sync = Some(snapshot);
             }
+            FrontendEvent::WorkspaceLayout { local, peers, pending } => {
+                self.workspace_local = local;
+                self.workspace_peers = peers.into_iter().collect();
+                self.workspace_pending = pending;
+            }
+            FrontendEvent::WorkspaceLayoutSaved(result) => {
+                self.workspace_saving = false;
+                self.message = Some(result.map(|_| "Workspace arrangement saved. Synchronizing automatically.".to_owned()).unwrap_or_else(|error| error));
+            }
             FrontendEvent::LayoutSync { handle, outcome } => {
                 self.layout_sync_in_flight.remove(&handle);
                 if let lan_mouse_ipc::LayoutSyncOutcome::Synced {
@@ -415,6 +454,17 @@ impl HopscotApp {
                     self.message = Some(format!("Could not load crossing settings: {error}"))
                 }
             },
+            FrontendEvent::ReleaseShortcutSaved(result) => {
+                self.release_saving = false;
+                match result {
+                    Ok(keys) => {
+                        self.release_bind = Some(keys);
+                        self.release_recording = None;
+                        self.message = Some("Release shortcut saved.".into());
+                    }
+                    Err(error) => self.message = Some(error),
+                }
+            }
             FrontendEvent::CrossingSettingsSaved(result) => {
                 match result.and_then(|value| {
                     serde_json::from_value(value).map_err(|error| error.to_string())
@@ -504,6 +554,9 @@ impl HopscotApp {
                 }
             }
             FrontendEvent::Error(error) => self.message = Some(error),
+            FrontendEvent::InputBackendError { capture, error } => {
+                if capture { self.capture_error = error; } else { self.emulation_error = error; }
+            }
             FrontendEvent::CaptureStatus(status) => {
                 self.capture_enabled = status == Status::Enabled
             }
@@ -542,9 +595,8 @@ impl HopscotApp {
                         ips,
                         port,
                         expires_at: Instant::now()
-                            + Duration::from_secs(
-                                seconds.min(lan_mouse_ipc::PAIRING_CODE_LIFETIME_SECS),
-                            ),
+                            + Duration::from_secs(seconds),
+                        lifetime: Duration::from_secs(seconds),
                     });
                 }
             }
@@ -978,7 +1030,7 @@ impl HopscotApp {
     fn pair_host_card(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         let note = if self.connected {
-            "The other computer can use this code for up to two minutes."
+            "The code expires after two minutes. Joining a workspace shares trust with its members."
         } else {
             "Start the local Hopscot service to generate a code."
         };
@@ -1095,11 +1147,14 @@ impl HopscotApp {
                                     .color(p.text()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::pill(ui, "Copy IP", Some(theme::glyph::COPY), false, p)
-                                    .clicked()
+                                if ui.add_enabled_ui(display_ip.parse::<SocketAddr>().is_ok(), |ui| {
+                                    widgets::pill(ui, "Copy IP", Some(theme::glyph::COPY), false, p)
+                                }).inner.clicked()
                                 {
-                                    ui.ctx().copy_text(display_ip.clone());
-                                    self.message = Some(format!("Copied {display_ip}"));
+                                    self.message = Some(match copy_pair_address(ui.ctx(), &display_ip) {
+                                        Ok(()) => format!("Copied {display_ip}"),
+                                        Err(error) => error,
+                                    });
                                 }
                             });
                         },
@@ -1135,8 +1190,42 @@ impl HopscotApp {
                 let mut regenerate = false;
                 let mut cancel = false;
                 let code_copy = code.code.clone();
+                let code_lifetime = code.lifetime;
                 ui.scope(|ui| {
                     ui.multiply_opacity(active_t);
+                    ui.add_space(8.0);
+                    let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
+                    let mins = secs / 60;
+                    let rem_secs = secs % 60;
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("Expires in")
+                                .font(theme::regular(12.0))
+                                .color(p.text_dim()),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("{mins:02}:{rem_secs:02}"))
+                                    .font(FontId::monospace(12.5))
+                                    .strong()
+                                    .color(p.accent),
+                            );
+                        });
+                    });
+                    ui.add_space(4.0);
+                    let fraction = (remaining.as_secs_f32() / code_lifetime.as_secs_f32()).clamp(0.0, 1.0);
+                    let (bar_rect, _) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 6.0),
+                        egui::Sense::hover(),
+                    );
+                    ui.painter().rect_filled(bar_rect, 3.0, p.glass(0.10));
+                    let fill_rect = egui::Rect::from_min_size(
+                        bar_rect.min,
+                        Vec2::new(bar_rect.width() * fraction, bar_rect.height()),
+                    );
+                    ui.painter().rect_filled(fill_rect, 3.0, p.accent);
+
+                    ui.add_space(8.0);
                     ui.vertical_centered(|ui| {
                         ui.horizontal(|ui| {
                             let gap_w = (ui.available_width() - 362.0).max(0.0) / 2.0;
@@ -1163,37 +1252,6 @@ impl HopscotApp {
                         });
                     });
 
-                    ui.add_space(8.0);
-                    let secs = remaining.as_secs() + u64::from(remaining.subsec_nanos() > 0);
-                    let mins = secs / 60;
-                    let rem_secs = secs % 60;
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new("Expires in")
-                                .font(theme::regular(12.0))
-                                .color(p.text_dim()),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!("{mins:02}:{rem_secs:02}"))
-                                    .font(FontId::monospace(12.5))
-                                    .strong()
-                                    .color(p.accent),
-                            );
-                        });
-                    });
-                    ui.add_space(4.0);
-                    let fraction = (remaining.as_secs_f32() / 120.0).clamp(0.0, 1.0);
-                    let (bar_rect, _) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 6.0),
-                        egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(bar_rect, 3.0, p.glass(0.10));
-                    let fill_rect = egui::Rect::from_min_size(
-                        bar_rect.min,
-                        Vec2::new(bar_rect.width() * fraction, bar_rect.height()),
-                    );
-                    ui.painter().rect_filled(fill_rect, 3.0, p.accent);
 
                     if regenerate {
                         if let Some(old_id) = self.pairing_id {
@@ -1221,7 +1279,7 @@ impl HopscotApp {
                                 "Regenerating pairing code…"
                             } else {
                                 if self.pair_code.is_some() {
-                                    "Pairing code expired."
+                                    "Waiting for final pairing confirmation…"
                                 } else {
                                     "Requesting code from service…"
                                 }
@@ -1254,7 +1312,7 @@ impl HopscotApp {
     fn pair_join_card(&mut self, ui: &mut egui::Ui) {
         let p = self.palette;
         let note = if self.connected {
-            "Connect both computers by Ethernet or the same Wi-Fi network."
+            "Connect by Ethernet or Wi-Fi. Joining shares trust with existing workspace members."
         } else {
             "Start the local Hopscot service to connect."
         };
@@ -1820,6 +1878,8 @@ impl HopscotApp {
                 p,
             );
             ui.add_space(12.0);
+            if let Some(error) = &self.capture_error { ui.label(RichText::new(format!("Capture unavailable: {error}")).color(p.text_dim())); }
+            if let Some(error) = &self.emulation_error { ui.label(RichText::new(format!("Receiving input unavailable: {error}")).color(p.text_dim())); }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 self.effect_icons
@@ -1844,7 +1904,7 @@ impl HopscotApp {
                                 key_plus(ui, p);
                             }
                             match key.as_str() {
-                                "KeyLeftMeta" | "KeyRightMeta" => {
+                                "KeyLeftMeta" | "KeyRightmeta" => {
                                     meta_keycap(ui, &mut self.effect_icons, p);
                                 }
                                 "KeyLeftCtrl" => keycap(ui, "Left Ctrl", p),
@@ -1852,7 +1912,7 @@ impl HopscotApp {
                                 "KeyLeftAlt" => keycap(ui, "Left Alt", p),
                                 "KeyRightCtrl" => keycap(ui, "Right Ctrl", p),
                                 "KeyRightShift" => keycap(ui, "Right Shift", p),
-                                "KeyRightAlt" => keycap(ui, "Right Alt", p),
+                                "KeyRightalt" => keycap(ui, "Right Alt", p),
                                 other => keycap(ui, other.strip_prefix("Key").unwrap_or(other), p),
                             }
                         }
@@ -1870,6 +1930,9 @@ impl HopscotApp {
                 vertical_divider(ui, 22.0, p);
                 ui.add_space(4.0);
 
+                if ui.add_enabled(self.connected && self.release_bind.is_some(), egui::Button::new("Change shortcut")).clicked() {
+                    self.release_recording = Some(Vec::new());
+                }
                 self.input_recovery_actions(ui);
             });
         });
@@ -1998,19 +2061,63 @@ impl HopscotApp {
         }
     }
 
+    fn release_shortcut_dialog(&mut self, ctx: &egui::Context) {
+        let Some(draft) = self.release_recording.as_mut() else { return };
+        if !self.release_saving {
+            let chord = ctx.input(|input| {
+                let modifiers = input.modifiers;
+                let mut keys = Vec::new();
+                if modifiers.ctrl { keys.push("KeyLeftCtrl".to_owned()); }
+                if modifiers.shift { keys.push("KeyLeftShift".to_owned()); }
+                if modifiers.alt { keys.push("KeyLeftAlt".to_owned()); }
+                if modifiers.mac_cmd || modifiers.command && !modifiers.ctrl { keys.push("KeyLeftMeta".to_owned()); }
+                for event in &input.events {
+                    if let egui::Event::Key { key, physical_key, pressed: true, repeat: false, .. } = event {
+                        if let Some(key) = release_key_name(physical_key.unwrap_or(*key)) { keys.push(key); }
+                    }
+                }
+                keys
+            });
+            if chord.len() >= 2 && (chord.len() >= draft.len() || chord.last().is_some_and(|key| !key.starts_with("KeyLeft"))) {
+                *draft = chord;
+            }
+        }
+        let mut save = false;
+        let mut reset = false;
+        let mut cancel = false;
+        widgets::dialog("record-release-shortcut", self.palette).show(ctx, |ui| {
+            ui.set_max_width(370.0);
+            ui.heading("Change release shortcut");
+            ui.label("Press a combination with a modifier and at least one other key. Save when the combination appears.");
+            ui.add_space(8.0);
+            ui.label(if draft.is_empty() { "Waiting for shortcut…".to_owned() } else {
+                draft.iter().map(|key| key.strip_prefix("KeyLeft").or_else(|| key.strip_prefix("Key")).unwrap_or(key)).collect::<Vec<_>>().join(" + ")
+            });
+            ui.label("The original Ctrl + Shift + Alt + Super emergency shortcut remains available.");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                cancel = ui.add_enabled(!self.release_saving, egui::Button::new("Cancel")).clicked();
+                reset = ui.add_enabled(!self.release_saving, egui::Button::new("Restore default")).clicked();
+                save = ui.add_enabled(!self.release_saving && draft.len() >= 2, egui::Button::new("Save shortcut")).clicked();
+            });
+        });
+        if cancel { self.release_recording = None; }
+        else if reset || save {
+            let keys = if reset { vec!["KeyLeftCtrl".into(), "KeyLeftShift".into(), "KeyLeftAlt".into(), "KeyLeftMeta".into()] } else { draft.clone() };
+            self.release_saving = true;
+            self.request(FrontendRequest::SaveReleaseShortcut(keys));
+        }
+        ctx.request_repaint_after(Duration::from_millis(100));
+    }
+
     fn input_recovery_actions(&mut self, ui: &mut egui::Ui) {
         use workspace_preview::icons::settings_icon;
 
         let p = self.palette;
-        for (label, request) in [
-            (
-                "Restart capture",
-                FrontendRequest::EnableCapture,
-            ),
-            (
-                "Restart emulation",
-                FrontendRequest::EnableEmulation,
-            ),
+        for (label, request, tip) in [
+            ("Release input now", FrontendRequest::ReleaseCapture, "Return control to this computer."),
+            (if self.capture_enabled { "Restart capture" } else { "Enable capture" }, FrontendRequest::EnableCapture, "Reopen the backend that sends keyboard and mouse input to other computers."),
+            (if self.emulation_enabled { "Restart receiving input" } else { "Enable receiving input" }, FrontendRequest::EnableEmulation, "Reopen the backend that receives keyboard and mouse input from other computers."),
         ] {
             let button = ui
                 .add_enabled_ui(self.connected, |ui| {
@@ -2019,9 +2126,7 @@ impl HopscotApp {
                 })
                 .inner;
             if button
-                .on_disabled_hover_text(
-                    "Restarts this input backend. Active peer input is released first.",
-                )
+                .on_hover_text(tip)
                 .clicked()
             {
                 self.request(request);
@@ -2485,6 +2590,11 @@ impl eframe::App for HopscotApp {
         for message in messages {
             self.handle_message(message, &ctx);
         }
+        if self.connected {
+            if let Some(size) = Self::local_measured_screen_size(&ctx) {
+                if self.reported_display != Some(size) { self.reported_display=Some(size); self.request(FrontendRequest::ReportDisplaySize(size)); }
+            }
+        }
         if self.capabilities.file_transfer && self.page == Page::FileTransfers && !self.file_transfer.is_receiving_tab() {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
@@ -2630,7 +2740,9 @@ impl eframe::App for HopscotApp {
                 }
             });
         self.toast(&ctx, now);
-        if self.device_confirmation.is_some() {
+        if self.release_recording.is_some() {
+            self.release_shortcut_dialog(&ctx);
+        } else if self.device_confirmation.is_some() {
             self.device_confirmation(&ctx);
         } else if self.pending_authorization.is_some() {
             self.authorization_dialog(&ctx);
@@ -2648,53 +2760,23 @@ fn pair_card(
     note: &str,
     body: impl FnOnce(&mut egui::Ui),
 ) {
-    const HEIGHT: f32 = 440.0;
-    const FOOTER: f32 = 50.0;
     arrive::card(ui, palette, key, index, |ui| {
-        let (rect, _) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), HEIGHT),
-            egui::Sense::hover(),
+        ui.set_min_width(ui.available_width());
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 0.0),
+            Layout::top_down(Align::Min),
+            body,
         );
-        let body_rect =
-            egui::Rect::from_min_max(rect.min, rect.right_bottom() - Vec2::new(0.0, FOOTER + 8.0));
-        let footer_rect =
-            egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - FOOTER), rect.max);
-        let mut contents = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt((key, "body"))
-                .max_rect(body_rect)
-                .layout(Layout::top_down(Align::Min)),
-        );
-        contents.set_clip_rect(contents.clip_rect().intersect(body_rect));
-        egui::ScrollArea::vertical()
-            .id_salt(key)
-            .animated(!theme::reduced_motion(ui.ctx()))
-            .max_height(body_rect.height())
-            .auto_shrink([false, false])
-            .show(&mut contents, body);
-        let mut footer = ui.new_child(
-            egui::UiBuilder::new()
-                .id_salt((key, "footer"))
-                .max_rect(footer_rect)
-                .layout(Layout::left_to_right(Align::Center)),
-        );
-        footer.set_clip_rect(footer.clip_rect().intersect(footer_rect));
-        footer.painter().rect(
-            footer_rect,
-            theme::SURFACE_RADIUS,
-            palette.inset(),
-            Stroke::new(1.0, palette.glass(0.08)),
-            egui::StrokeKind::Inside,
-        );
-        footer.add_space(14.0);
-        footer.add(
-            egui::Label::new(
-                RichText::new(note)
-                    .font(theme::regular(12.0))
-                    .color(palette.text_dim()),
-            )
-            .wrap(),
-        );
+        ui.add_space(8.0);
+        Frame::new()
+            .fill(palette.inset())
+            .corner_radius(theme::SURFACE_RADIUS)
+            .stroke(Stroke::new(1.0, palette.glass(0.08)))
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.label(RichText::new(note).font(theme::regular(12.0)).color(palette.text_dim()));
+            });
     });
 }
 
@@ -2878,6 +2960,38 @@ mod tests {
     }
 }
 
+fn release_key_name(key: egui::Key) -> Option<String> {
+    use egui::Key;
+    match key {
+        Key::Escape => Some("KeyEsc".into()),
+        Key::ArrowLeft => Some("KeyLeft".into()),
+        Key::ArrowRight => Some("KeyRight".into()),
+        Key::ArrowUp => Some("KeyUp".into()),
+        Key::ArrowDown => Some("KeyDown".into()),
+        Key::Enter | Key::Tab | Key::Space | Key::Backspace | Key::Delete | Key::Home | Key::End | Key::Insert => Some(format!("Key{key:?}")),
+        _ => {
+            let name = format!("{key:?}");
+            if name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase() { return Some(format!("Key{name}")); }
+            if let Some(digit) = name.strip_prefix("Num").filter(|value| value.len() == 1 && value.as_bytes()[0].is_ascii_digit()) { return Some(format!("Key{digit}")); }
+            if name.strip_prefix('F').and_then(|value| value.parse::<u8>().ok()).is_some_and(|number| (1..=12).contains(&number)) { return Some(format!("Key{name}")); }
+            None
+        }
+    }
+}
+
+fn copy_pair_address(ctx: &egui::Context, text: &str) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let _ = ctx;
+        clipboard_win::set_clipboard_string(text).map_err(|error| format!("Could not copy address: {error}"))?;
+        let copied = clipboard_win::get_clipboard_string().map_err(|error| format!("Could not verify clipboard: {error}"))?;
+        if copied != text { return Err("The clipboard address did not match. Try copying again.".into()); }
+    }
+    #[cfg(not(windows))]
+    ctx.copy_text(text.to_owned());
+    Ok(())
+}
+
 fn local_lan_ip() -> Option<IpAddr> {
     let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     socket.connect("8.8.8.8:80").ok()?;
@@ -2900,11 +3014,27 @@ fn ensure_daemon_running() {
         .filter(|candidate| candidate.is_file())
         .unwrap_or_else(|| std::path::PathBuf::from(daemon_name));
 
+    let log = tray::ui_prefs_dir().and_then(|dir| {
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join("daemon.log");
+        if path.exists() {
+            let previous = dir.join("daemon.previous.log");
+            let _ = std::fs::remove_file(&previous);
+            let _ = std::fs::rename(&path, &previous);
+        }
+        std::fs::File::create(path).ok()
+    });
     let mut cmd = std::process::Command::new(daemon_path);
     cmd.arg("daemon")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    if let Some(log) = log {
+        if let Ok(stdout) = log.try_clone() {
+            cmd.stdout(std::process::Stdio::from(stdout));
+            cmd.stderr(std::process::Stdio::from(log));
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

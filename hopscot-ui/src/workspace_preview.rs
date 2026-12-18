@@ -42,9 +42,12 @@ pub(super) struct Device {
     pub port: u16,
     pub os_label: String,
     pub placement: Placement,
+    pub workspace_rect: Option<lan_mouse_ipc::WorkspaceRect>,
     pub resolution: Resolution,
     pub resolution_known: bool,
     pub online: bool,
+    pub input_ready: bool,
+    pub adjacent: bool,
     pub sharing: bool,
     pub local_clipboard: bool,
     pub remote_clipboard: bool,
@@ -76,12 +79,15 @@ impl Device {
             port: lan_mouse_ipc::DEFAULT_PORT,
             os_label: os_label.into(),
             placement: Placement { edge, offset: 0.0 },
+            workspace_rect: None,
             resolution: Resolution {
                 width: 1920,
                 height: 1080,
             },
             resolution_known: true,
             online,
+            input_ready: online,
+            adjacent: true,
             sharing: true,
             local_clipboard,
             remote_clipboard,
@@ -135,10 +141,12 @@ impl Device {
     pub fn status(&self, paused: bool) -> &'static str {
         if paused || !self.sharing {
             "Paused"
-        } else if self.online {
+        } else if self.online && (self.input_ready || !self.adjacent) {
             "Connected"
+        } else if self.online {
+            "Input unavailable"
         } else if self.handle.is_some() {
-            "Idle"
+            "Paired"
         } else {
             "Offline"
         }

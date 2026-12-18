@@ -138,15 +138,15 @@ impl Clipboard {
 
     fn sharing(&self, peer: &Peer) -> bool {
         self.0.clients.clients().into_iter().any(|(config, state)| {
-            state.active
-                && config.port == peer.address.port()
+            state.workspace_sharing.unwrap_or(state.active)
+                && config.paired_fingerprint.as_ref().map_or_else(|| config.port == peer.address.port()
                 && (state.ips.contains(&peer.address.ip())
                     || config.fix_ips.contains(&peer.address.ip())
                     || config
                         .hostname
                         .as_deref()
                         .and_then(|host| host.parse().ok())
-                        == Some(peer.address.ip()))
+                        == Some(peer.address.ip())), |key| *key == peer.fingerprint)
         })
     }
 
@@ -397,6 +397,7 @@ mod tests {
             ips: [address.ip()].into_iter().collect(),
             hostname: None,
             device_info: None,
+            paired_fingerprint: None,
             port: address.port(),
             pos: lan_mouse_ipc::Position::Right,
             offset: 0.0,

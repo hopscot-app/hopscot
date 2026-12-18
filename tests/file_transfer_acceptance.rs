@@ -41,11 +41,12 @@ impl DaemonProcess {
         let cert_path = config_home.join("hopscot/cert.pem");
         let port = free_port();
 
+        let verbose = std::env::var_os("HOPSCOT_TEST_LOGS").is_some();
         let child = Command::new(env!("CARGO_BIN_EXE_hopscot"))
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", &runtime_dir)
             .env("XDG_CONFIG_HOME", &config_home)
-            .env("HOPSCOT_LOG_LEVEL", "warn")
+            .env("HOPSCOT_LOG_LEVEL", if verbose { "info" } else { "warn" })
             .args([
                 "--port",
                 &port.to_string(),
@@ -61,7 +62,7 @@ impl DaemonProcess {
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
+            .stderr(if verbose { Stdio::inherit() } else { Stdio::piped() })
             .spawn()
             .expect("spawn hopscot daemon");
 
@@ -1115,4 +1116,74 @@ async fn saved_layout_retries_when_peer_returns() {
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn three_computer_workspace_invites_moves_and_revokes_everywhere() {
+    let a = DaemonProcess::start().await;
+    let b = DaemonProcess::start().await;
+    let c = DaemonProcess::start().await;
+    let mut ai = a.connect_ipc().await;
+    let mut bi = b.connect_ipc().await;
+    let mut ci = c.connect_ipc().await;
+    let (af, _, _) = ai.drain_initial_sync().await;
+    let (bf, _, _) = bi.drain_initial_sync().await;
+    let (cf, _, _) = ci.drain_initial_sync().await;
+    pair_daemons(&a, &mut ai, &b, &mut bi).await;
+    // An existing member invites a third computer using its own code.
+    pair_daemons(&c, &mut ci, &a, &mut ai).await;
+
+    async fn wait_members(ipc: &mut IpcClient, expected: &[&str]) {
+        ipc.send(FrontendRequest::Sync).await;
+        timeout(Duration::from_secs(40), async {
+            loop {
+                if let FrontendEvent::AuthorizedUpdated(keys) = ipc.next_event().await {
+                    if keys.len() == expected.len() && expected.iter().all(|key| keys.contains_key(*key)) { break; }
+                }
+            }
+        }).await.expect("workspace trust converged");
+    }
+    wait_members(&mut ai, &[&bf,&cf]).await;
+    wait_members(&mut bi, &[&af,&cf]).await;
+    wait_members(&mut ci, &[&af,&bf]).await;
+
+    async fn snapshot(ipc: &mut IpcClient, count: usize, expected: Option<(i32,i32)>) -> (lan_mouse_ipc::WorkspaceRect, Vec<(u64,lan_mouse_ipc::WorkspaceRect)>) {
+        ipc.send(FrontendRequest::Sync).await;
+        timeout(Duration::from_secs(40), async {
+            loop {
+                if let FrontendEvent::WorkspaceLayout {local:Some(local),peers,pending:0} = ipc.next_event().await {
+                    if peers.len()==count && expected.is_none_or(|(x,y)| (local.left,local.top)==(x,y) || peers.iter().any(|(_,rect)|(rect.left,rect.top)==(x,y))) { return (local,peers); }
+                }
+            }
+        }).await.expect("shared layout converged")
+    }
+    let (al,ap)=snapshot(&mut ai,2,None).await;
+    let (bl,bp)=snapshot(&mut bi,2,None).await;
+    let (cl,cp)=snapshot(&mut ci,2,None).await;
+    let positions=|local:lan_mouse_ipc::WorkspaceRect, peers:Vec<(u64,lan_mouse_ipc::WorkspaceRect)>| {
+        let mut positions:Vec<_>=peers.into_iter().map(|(_,r)|(r.left,r.top,r.width,r.height)).collect();
+        positions.push((local.left,local.top,local.width,local.height)); positions.sort(); positions
+    };
+    assert_eq!(positions(al,ap.clone()),positions(bl,bp));
+    assert_eq!(positions(al,ap),positions(cl,cp));
+    // Move C from A's arrangement, then confirm both other daemons received it.
+    ai.send(FrontendRequest::Enumerate()).await;
+    let handle=loop {
+        if let FrontendEvent::Enumerate(peers)=ai.next_event().await {
+            if let Some((handle,_,_))=peers.into_iter().find(|(_,cfg,_)|cfg.paired_fingerprint.as_deref()==Some(&cf)) {break handle;}
+        }
+    };
+    ai.send(FrontendRequest::MoveWorkspaceScreen{handle,left:al.left,top:al.top-1080}).await;
+    loop {if let FrontendEvent::WorkspaceLayoutSaved(result)=ai.next_event().await {result.unwrap();break;}}
+    let target=Some((al.left,al.top-1080));
+    let (al,ap)=snapshot(&mut ai,2,target).await;
+    let (bl,bp)=snapshot(&mut bi,2,target).await;
+    let (cl,cp)=snapshot(&mut ci,2,target).await;
+    assert_eq!(positions(al,ap.clone()),positions(bl,bp));
+    assert_eq!(positions(al,ap),positions(cl,cp));
+    assert_eq!(cl.top,al.top-1080);
+    ai.send(FrontendRequest::Delete(handle)).await;
+    wait_members(&mut ai,&[&bf]).await;
+    wait_members(&mut bi,&[&af]).await;
+    wait_members(&mut ci,&[]).await;
 }

@@ -36,13 +36,23 @@ machines reach each other. A private hotspot or direct LAN is useful when campus
 Wi-Fi isolates devices. Keep the existing config directory and certificate when
 updating a machine that is already paired.
 
-Screen arrangement sync needs each peer to reach the other computer’s input
-port, UDP 4242 by default. A pairing code can succeed through UDP 4243 while
-layout sync is blocked. If the arrangement shows a local save and an unreachable
-input port, check both inbound firewall rules on the trusted LAN and retry sync.
+Use matching updated Hopscot builds on every computer for the new pairing exchange.
+Any member can invite another computer using the pairing code. All members gain
+mutual trust, so only invite computers you intend to share the workspace with.
+Removing a member revokes its trust and removes its screen from the shared layout.
+
+Drag a screen to an adjacent edge and click Apply. The workspace saves the
+arrangement locally and distributes it over the authenticated input port (UDP
+4242 by default). Offline members receive updates when they reconnect. If updates
+remain pending, check inbound firewall rules on the trusted LAN.
 
 Set the other device on the physical edge where it sits, then try both directions.
 The default release chord is **Left Ctrl + Left Shift + Left Alt + Left Super**.
+Use Diagnostics → Input recovery → Change shortcut to record and save a custom
+chord. The default emergency chord remains available. Diagnostics also exposes
+capture and receiving backend errors. For GUI-launched daemons, `daemon.log` and
+`daemon.previous.log` are stored in the GUI preferences directory (`~/.config/hopscot`
+on Linux and `%LOCALAPPDATA%\hopscot` on Windows).
 To check disconnect recovery, cross to the other computer, hold a modifier and
 a mouse button, and disconnect the LAN while the mouse is still. Verify that
 the sender gets its cursor back and the receiver releases the held inputs. After

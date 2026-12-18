@@ -25,6 +25,7 @@ Hopscot is Revanth Roshan’s Rust software KVM for controlling multiple compute
 
 - **Input sharing**: Edge-based screen switching using `libei` / InputCapture portal v2 on KDE Plasma Wayland and low-level hooks / `SendInput` on Windows.
 - **Encryption & pairing**. Input traffic uses WebRTC.rs DTLS over UDP with pinned SHA-256 certificate fingerprints. Code pairing uses a 6-digit code with a two-minute expiry. File transfers use a separate TLS connection.
+- **Shared workspace**: Arrange screens from any paired computer. Apply saves the layout locally and synchronizes it to every workspace member, including after reconnection. Any member can invite a computer by code, granting mutual workspace trust. Removing a member revokes its workspace trust everywhere as the remaining members reconnect.
 - **Clipboard sync**: Opt-in per paired peer, plain-text up to 64 KiB, synced immediately while active.
 - **File transfer**: Peer-to-peer file and folder transfers with explicit receiver offer/accept/decline/cancel and progress tracking.
 - **Direct Ethernet and reconnection**: Pair over a direct cable or Wi-Fi, discover address changes with DNS-SD, prefer IPv4 link-local connections, and return control locally when a connection fails. See [direct Ethernet setup](docs/SETUP.md#direct-ethernet).

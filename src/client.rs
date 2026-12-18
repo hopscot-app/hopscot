@@ -31,6 +31,7 @@ impl ClientManager {
         let config = ClientConfig {
             hostname: config_client.hostname,
             device_info: config_client.device_info,
+            paired_fingerprint: config_client.paired_fingerprint,
             fix_ips: config_client.ips.into_iter().collect(),
             port: config_client.port,
             pos: config_client.pos,
@@ -206,10 +207,8 @@ impl ClientManager {
     }
 
     pub(crate) fn paired_fingerprint(&self, handle: ClientHandle) -> Option<String> {
-        self.discovered
-            .borrow()
-            .get(&handle)
-            .map(|(key, _)| key.clone())
+        self.clients.borrow().get(handle as usize).and_then(|(config,_)| config.paired_fingerprint.clone())
+            .or_else(|| self.discovered.borrow().get(&handle).map(|(key,_)| key.clone()))
     }
 
     pub(crate) fn discovered_direct(&self, handle: ClientHandle) -> HashSet<IpAddr> {
@@ -357,6 +356,14 @@ impl ClientManager {
         if let Some((_, s)) = self.clients.borrow_mut().get_mut(handle as usize) {
             s.active_addr = addr;
         }
+    }
+
+    pub(crate) fn set_workspace_sharing(&self, handle: ClientHandle, enabled: Option<bool>) {
+        if let Some((_, state)) = self.clients.borrow_mut().get_mut(handle as usize) { state.workspace_sharing = enabled; }
+    }
+
+    pub(crate) fn set_peer_reachable(&self, handle: ClientHandle, reachable: bool) {
+        if let Some((_, state)) = self.clients.borrow_mut().get_mut(handle as usize) { state.peer_reachable = reachable; }
     }
 
     pub(crate) fn set_alive(&self, handle: ClientHandle, alive: bool) {

@@ -17,3 +17,5 @@ mod peer_control;
 pub mod service;
 
 mod pairing;
+
+mod workspace;

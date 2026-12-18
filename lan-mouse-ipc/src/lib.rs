@@ -57,7 +57,7 @@ pub enum IpcError {
 pub const DEFAULT_PORT: u16 = 4242;
 pub const DEFAULT_PAIRING_PORT: u16 = 4243;
 pub const PAIRING_CODE_LIFETIME_SECS: u64 = 120;
-pub const PAIRING_ATTEMPT_TIMEOUT_SECS: u64 = 8;
+pub const PAIRING_ATTEMPT_TIMEOUT_SECS: u64 = 15;
 
 pub fn pairing_request_id() -> u64 {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -145,6 +145,37 @@ pub struct DeviceInfo {
     pub os: String,
     pub hostname: String,
     pub username: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<(u32, u32)>,
+}
+
+/// Pixel geometry in the shared workspace coordinate space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceRect {
+    pub left: i32,
+    pub top: i32,
+    pub width: u32,
+    pub height: u32,
+}
+impl WorkspaceRect {
+    pub fn valid(self) -> bool { self.width > 0 && self.height > 0 && self.width <= 32768 && self.height <= 32768 && self.left.abs_diff(0) <= 1_000_000 && self.top.abs_diff(0) <= 1_000_000 }
+    pub fn right(self) -> i32 { self.left + self.width as i32 }
+    pub fn bottom(self) -> i32 { self.top + self.height as i32 }
+    pub fn overlaps(self, other: Self) -> bool { self.left < other.right() && other.left < self.right() && self.top < other.bottom() && other.top < self.bottom() }
+    pub fn connection(self, other: Self) -> Option<(Position, f32)> {
+        let x_overlap = self.left < other.right() && other.left < self.right();
+        let y_overlap = self.top < other.bottom() && other.top < self.bottom();
+        let (edge, offset) = if y_overlap && self.right() == other.left {
+            (Position::Right, (2.0*(other.top-self.top) as f32 + other.height as f32-self.height as f32)/self.height as f32)
+        } else if y_overlap && other.right() == self.left {
+            (Position::Left, (2.0*(other.top-self.top) as f32 + other.height as f32-self.height as f32)/self.height as f32)
+        } else if x_overlap && self.bottom() == other.top {
+            (Position::Bottom, (2.0*(other.left-self.left) as f32 + other.width as f32-self.width as f32)/self.width as f32)
+        } else if x_overlap && other.bottom() == self.top {
+            (Position::Top, (2.0*(other.left-self.left) as f32 + other.width as f32-self.width as f32)/self.width as f32)
+        } else { return None };
+        Some((edge,offset.clamp(-1.0,1.0)))
+    }
 }
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
@@ -153,6 +184,8 @@ pub struct ClientConfig {
     pub hostname: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_info: Option<DeviceInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paired_fingerprint: Option<String>,
     /// fix ips, determined by the user
     pub fix_ips: Vec<IpAddr>,
     /// both active_addr and addrs can be None / empty so port needs to be stored seperately
@@ -174,6 +207,7 @@ impl Default for ClientConfig {
             port: DEFAULT_PORT,
             hostname: Default::default(),
             device_info: None,
+            paired_fingerprint: None,
             fix_ips: Default::default(),
             pos: Default::default(),
             offset: 0.0,
@@ -195,6 +229,12 @@ pub struct ClientState {
     pub active_addr: Option<SocketAddr>,
     /// tracks whether or not the client is available for emulation
     pub alive: bool,
+    /// Authenticated peer-control response observed independently of input capture.
+    #[serde(default)]
+    pub peer_reachable: bool,
+    /// Local sharing preference for a workspace member. Crossing also requires adjacent screens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_sharing: Option<bool>,
     /// ips from dns
     pub dns_ips: Vec<IpAddr>,
     /// all ip addresses associated with a particular client
@@ -362,8 +402,11 @@ pub enum FrontendEvent {
         release_bind: Vec<String>,
         crossing_effects: serde_json::Value,
     },
+    ReleaseShortcutSaved(Result<Vec<String>, String>),
     CrossingSettingsSaved(Result<serde_json::Value, String>),
     CrossingSyncState(CrossingSyncSnapshot),
+    WorkspaceLayout { local: Option<WorkspaceRect>, peers: Vec<(ClientHandle, WorkspaceRect)>, pending: usize },
+    WorkspaceLayoutSaved(Result<(), String>),
     LayoutSync {
         handle: ClientHandle,
         outcome: LayoutSyncOutcome,
@@ -387,6 +430,7 @@ pub enum FrontendEvent {
     CaptureStatus(Status),
     /// emulation status
     EmulationStatus(Status),
+    InputBackendError { capture: bool, error: Option<String> },
     /// authorized public key fingerprints have been updated
     AuthorizedUpdated(HashMap<String, String>),
     /// public key fingerprint of this device
@@ -451,6 +495,8 @@ pub enum FrontendRequest {
     GetTransferState,
     GetCapabilities,
     GetInputSettings,
+    ReportDisplaySize((u32, u32)),
+    SaveReleaseShortcut(Vec<String>),
     SaveCrossingSettings(serde_json::Value),
     GetCrossingSyncState(Option<ClientHandle>),
     SaveCrossingSync {
@@ -459,6 +505,7 @@ pub enum FrontendRequest {
         approve: bool,
         sync_now: bool,
     },
+    MoveWorkspaceScreen { handle: ClientHandle, left: i32, top: i32 },
     UpdateLayout {
         handle: ClientHandle,
         pos: Position,
@@ -509,6 +556,7 @@ pub enum FrontendRequest {
     UpdateFixIps(ClientHandle, Vec<IpAddr>),
     /// request reenabling input capture
     EnableCapture,
+    ReleaseCapture,
     /// request reenabling input emulation
     EnableEmulation,
     /// synchronize all state

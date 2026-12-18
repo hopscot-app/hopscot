@@ -31,5 +31,6 @@ tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 tray-icon = "0.28"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+clipboard-win = "5.5"
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell"] }

@@ -25,6 +25,8 @@ const CONTROL_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) enum ControlRequest {
+    WorkspaceRecord(crate::workspace::Member),
+    GetDeviceInfo,
     SetLayout {
         edge: Position,
         offset: f32,
@@ -38,6 +40,8 @@ pub(crate) enum ControlRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ControlResponse {
+    WorkspaceAck { ok: bool, error: Option<String> },
+    DeviceInfo(lan_mouse_ipc::DeviceInfo),
     LayoutResult {
         ok: bool,
         displaced: Option<String>,

@@ -70,6 +70,12 @@ impl Policy {
         }
     }
 
+    pub fn forget_pairing(&mut self, fingerprint: &str) {
+        self.roles.remove(fingerprint);
+        self.share_with.retain(|key| key != fingerprint);
+        if self.source.as_deref() == Some(fingerprint) { self.source = None; }
+    }
+
     pub fn record_pairing(&mut self, fingerprint: &str, hosting: bool) {
         let role = if hosting {
             PeerRole::Follower
@@ -160,19 +166,7 @@ impl Design {
     }
 }
 
-pub(crate) fn refresh() {
-    if let Some(design) = &mut *DESIGN.write().expect("design sync lock") {
-        if design
-            .policy
-            .source
-            .as_deref()
-            .is_some_and(|source| !design.authorized(source))
-        {
-            design.received = None;
-        }
-        design.apply();
-    }
-}
+
 
 pub(crate) async fn fingerprint(conn: &dyn Conn) -> Option<String> {
     let dtls = conn.as_any().downcast_ref::<DTLSConn>()?;

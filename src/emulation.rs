@@ -54,6 +54,7 @@ pub(crate) enum EmulationEvent {
     PortChanged(Result<u16, ListenerCreationError>),
     /// emulation was disabled
     EmulationDisabled,
+    EmulationFailed(String),
     /// emulation was enabled
     EmulationEnabled,
     /// capture should be released
@@ -314,7 +315,7 @@ impl EmulationProxy {
         if let EmulationEvent::EmulationEnabled = event {
             self.emulation_active.replace(true);
         }
-        if let EmulationEvent::EmulationDisabled = event {
+        if matches!(event, EmulationEvent::EmulationDisabled | EmulationEvent::EmulationFailed(_)) {
             self.emulation_active.replace(false);
         }
         event
@@ -373,6 +374,7 @@ impl EmulationTask {
         loop {
             if let Err(e) = self.do_emulation().await {
                 log::warn!("input emulation exited: {e}");
+                let _ = self.event_tx.send(EmulationEvent::EmulationFailed(e.to_string()));
             }
             if self.exit_requested.get() {
                 break;

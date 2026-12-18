@@ -223,7 +223,17 @@ impl InputCapture {
 
     /// check whether the given keys are pressed
     pub fn keys_pressed(&self, keys: &[scancode::Linux]) -> bool {
-        keys.iter().all(|k| self.pressed_keys.contains(k))
+        !keys.is_empty() && keys.iter().all(|key| {
+            use scancode::Linux::*;
+            let alternatives = match key {
+                KeyLeftCtrl | KeyRightCtrl => [KeyLeftCtrl, KeyRightCtrl],
+                KeyLeftShift | KeyRightShift => [KeyLeftShift, KeyRightShift],
+                KeyLeftAlt | KeyRightalt => [KeyLeftAlt, KeyRightalt],
+                KeyLeftMeta | KeyRightmeta => [KeyLeftMeta, KeyRightmeta],
+                other => [*other, *other],
+            };
+            alternatives.iter().any(|key| self.pressed_keys.contains(key))
+        })
     }
 
     fn update_pressed_keys(&mut self, key: u32, state: u8) {
