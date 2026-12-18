@@ -40,7 +40,10 @@ pub(crate) enum ControlRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum ControlResponse {
-    WorkspaceAck { ok: bool, error: Option<String> },
+    WorkspaceAck {
+        ok: bool,
+        error: Option<String>,
+    },
     DeviceInfo(lan_mouse_ipc::DeviceInfo),
     LayoutResult {
         ok: bool,

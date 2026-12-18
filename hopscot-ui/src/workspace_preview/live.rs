@@ -161,8 +161,16 @@ impl HopscotApp {
                     .cloned()
                     .unwrap_or_default(),
                 hostname: device.config.hostname.clone().unwrap_or_default(),
-                paired_hostname: device.config.device_info.as_ref().map_or(String::new(), |info| info.hostname.clone()),
-                username: device.config.device_info.as_ref().map_or(String::new(), |info| info.username.clone()),
+                paired_hostname: device
+                    .config
+                    .device_info
+                    .as_ref()
+                    .map_or(String::new(), |info| info.hostname.clone()),
+                username: device
+                    .config
+                    .device_info
+                    .as_ref()
+                    .map_or(String::new(), |info| info.username.clone()),
                 ip: Self::peer_addr(device)
                     .map(|addr| addr.ip().to_string())
                     .unwrap_or_else(|| device.config.hostname.clone().unwrap_or_default()),
@@ -171,13 +179,30 @@ impl HopscotApp {
                 os_label: peer_platform(&device.config).into(),
                 placement: Self::placement(device),
                 workspace_rect: self.workspace_peers.get(&handle).copied(),
-                resolution: device.config.device_info.as_ref().and_then(|info| info.resolution)
-                    .map(|(width, height)| Resolution { width, height }).unwrap_or_default(),
-                resolution_known: device.config.device_info.as_ref().and_then(|info| info.resolution).is_some(),
-                online: self.connected && (device.state.active_addr.is_some() || device.state.peer_reachable),
+                resolution: device
+                    .config
+                    .device_info
+                    .as_ref()
+                    .and_then(|info| info.resolution)
+                    .map(|(width, height)| Resolution { width, height })
+                    .unwrap_or_default(),
+                resolution_known: device
+                    .config
+                    .device_info
+                    .as_ref()
+                    .and_then(|info| info.resolution)
+                    .is_some(),
+                online: self.connected
+                    && (device.state.active_addr.is_some() || device.state.peer_reachable),
                 input_ready: device.state.alive,
-                adjacent: self.workspace_local.zip(self.workspace_peers.get(&handle).copied()).map_or(true, |(local, peer)| local.connection(peer).is_some()),
-                sharing: device.state.workspace_sharing.unwrap_or(device.state.active),
+                adjacent: self
+                    .workspace_local
+                    .zip(self.workspace_peers.get(&handle).copied())
+                    .map_or(true, |(local, peer)| local.connection(peer).is_some()),
+                sharing: device
+                    .state
+                    .workspace_sharing
+                    .unwrap_or(device.state.active),
                 local_clipboard: false,
                 remote_clipboard: false,
             })
@@ -280,15 +305,26 @@ impl HopscotApp {
                         continue;
                     };
                     let original = Self::placement(device);
-                    let active = device.state.workspace_sharing.unwrap_or(device.state.active);
+                    let active = device
+                        .state
+                        .workspace_sharing
+                        .unwrap_or(device.state.active);
                     if peer.sharing != active {
                         self.paused_outgoing.remove(&handle);
                         self.request(FrontendRequest::Activate(handle, peer.sharing));
                     }
                     if let Some(rect) = peer.workspace_rect {
-                        if !self.workspace_saving && self.workspace_peers.get(&handle).is_some_and(|saved| saved.left != rect.left || saved.top != rect.top) {
+                        if !self.workspace_saving
+                            && self.workspace_peers.get(&handle).is_some_and(|saved| {
+                                saved.left != rect.left || saved.top != rect.top
+                            })
+                        {
                             self.workspace_saving = true;
-                            self.request(FrontendRequest::MoveWorkspaceScreen { handle, left: rect.left, top: rect.top });
+                            self.request(FrontendRequest::MoveWorkspaceScreen {
+                                handle,
+                                left: rect.left,
+                                top: rect.top,
+                            });
                         }
                     } else if self.arrangement_sent_at.is_none() && peer.placement != original {
                         let mut placement = peer.placement;
@@ -451,17 +487,23 @@ impl HopscotApp {
         ctx.request_repaint_after(ACK_TIMEOUT);
     }
 
-    pub(super) fn live_layout_sync_row(
-        &mut self,
-        ui: &mut Ui,
-        handle: ClientHandle,
-        p: Palette,
-    ) {
+    pub(super) fn live_layout_sync_row(&mut self, ui: &mut Ui, handle: ClientHandle, p: Palette) {
         if self.workspace_local.is_some() && self.workspace_peers.contains_key(&handle) {
-            let label = if self.workspace_saving { "Saving workspace layout…".to_owned() }
-                else if self.workspace_pending > 0 { format!("Saved. Synchronizing with {} computer(s)…", self.workspace_pending) }
-                else { "Workspace layout synchronized".to_owned() };
-            ui.label(RichText::new(label).font(theme::regular(11.5)).color(p.text_dim()));
+            let label = if self.workspace_saving {
+                "Saving workspace layout…".to_owned()
+            } else if self.workspace_pending > 0 {
+                format!(
+                    "Saved. Synchronizing with {} computer(s)…",
+                    self.workspace_pending
+                )
+            } else {
+                "Workspace layout synchronized".to_owned()
+            };
+            ui.label(
+                RichText::new(label)
+                    .font(theme::regular(11.5))
+                    .color(p.text_dim()),
+            );
             return;
         }
         let in_flight = self.layout_sync_in_flight.contains(&handle);
@@ -489,9 +531,7 @@ impl HopscotApp {
                     ("Peer lacks layout sync — saved locally only", true)
                 }
                 Some(lan_mouse_ipc::LayoutSyncOutcome::Rejected(err))
-                | Some(lan_mouse_ipc::LayoutSyncOutcome::DiskError(err)) => {
-                    (err.as_str(), true)
-                }
+                | Some(lan_mouse_ipc::LayoutSyncOutcome::DiskError(err)) => (err.as_str(), true),
                 Some(lan_mouse_ipc::LayoutSyncOutcome::NotPaired) => {
                     ("Pair with a code to mirror arrangement", false)
                 }
@@ -514,7 +554,6 @@ impl HopscotApp {
                         .color(p.text_dim()),
                 );
             }
-
         });
     }
 
@@ -815,7 +854,10 @@ impl HopscotApp {
                     ui,
                     &current,
                     device.map(|device| {
-                        (&mut *icons, super::icons::IconKind::from_os_label(peer_platform(&device.config)))
+                        (
+                            &mut *icons,
+                            super::icons::IconKind::from_os_label(peer_platform(&device.config)),
+                        )
                     }),
                     false,
                     true,
@@ -833,7 +875,9 @@ impl HopscotApp {
                                     .map(|addr| addr.ip().to_string())
                                     .unwrap_or_else(|| "No address".into());
                                 let text = format!("{name} · {address}");
-                                let kind = super::icons::IconKind::from_os_label(peer_platform(&device.config));
+                                let kind = super::icons::IconKind::from_os_label(peer_platform(
+                                    &device.config,
+                                ));
                                 if super::picker_row(
                                     ui,
                                     &text,

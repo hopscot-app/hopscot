@@ -159,9 +159,7 @@ impl SettingsPreview {
                         .color(p.text()),
                 );
                 ui.add_space(6.0);
-                if let Some(next) =
-                    theme_segmented_pill(ui, self.light_theme, p, icons)
-                {
+                if let Some(next) = theme_segmented_pill(ui, self.light_theme, p, icons) {
                     self.light_theme = next;
                     ctx.request_repaint();
                 }
@@ -280,12 +278,7 @@ impl SettingsPreview {
         });
     }
 
-    fn authorized_computers_card(
-        &mut self,
-        ui: &mut Ui,
-        p: Palette,
-        icons: &mut IconCache,
-    ) {
+    fn authorized_computers_card(&mut self, ui: &mut Ui, p: Palette, icons: &mut IconCache) {
         card(ui, p, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -451,14 +444,7 @@ impl SettingsPreview {
             ui.set_min_width(ui.available_width());
             section_heading(
                 ui,
-                |ui| {
-                    icons.draw(
-                        ui,
-                        settings_icon!("input-recovery"),
-                        30.0,
-                        p.text_dim(),
-                    )
-                },
+                |ui| icons.draw(ui, settings_icon!("input-recovery"), 30.0, p.text_dim()),
                 "Input recovery",
                 Some("Release the input capture if it gets stuck or isn't working."),
                 p,
@@ -486,13 +472,7 @@ impl SettingsPreview {
                 ui.add_space(4.0);
 
                 if icons
-                    .pill_svg(
-                        ui,
-                        "Retry capture",
-                        settings_icon!("retry"),
-                        false,
-                        p,
-                    )
+                    .pill_svg(ui, "Retry capture", settings_icon!("retry"), false, p)
                     .clicked()
                 {
                     self.recovery_feedback = Some((
@@ -501,13 +481,7 @@ impl SettingsPreview {
                     ));
                 }
                 if icons
-                    .pill_svg(
-                        ui,
-                        "Retry emulation",
-                        settings_icon!("retry"),
-                        false,
-                        p,
-                    )
+                    .pill_svg(ui, "Retry emulation", settings_icon!("retry"), false, p)
                     .clicked()
                 {
                     self.recovery_feedback = Some((
@@ -534,7 +508,9 @@ impl SettingsPreview {
                 ui,
                 |ui| icons.draw(ui, settings_icon!("window-system-tray"), 30.0, p.text_dim()),
                 "Window & system tray",
-                Some("Choose what happens when you close the Hopscot window. The system tray stays accessible in both modes."),
+                Some(
+                    "Choose what happens when you close the Hopscot window. The system tray stays accessible in both modes.",
+                ),
                 p,
             );
             ui.add_space(12.0);
@@ -814,11 +790,9 @@ pub(crate) fn fingerprint_well(ui: &mut Ui, fp: &str, width: f32, p: Palette) {
         egui::StrokeKind::Inside,
     );
     let inner = rect.shrink2(vec2(12.0, 0.0));
-    let galley = ui.painter().layout_no_wrap(
-        fp.to_owned(),
-        egui::FontId::monospace(12.0),
-        p.text(),
-    );
+    let galley =
+        ui.painter()
+            .layout_no_wrap(fp.to_owned(), egui::FontId::monospace(12.0), p.text());
     let clip_painter = ui.painter().with_clip_rect(inner);
     clip_painter.galley(
         pos2(inner.left(), inner.center().y - galley.size().y / 2.0),
@@ -862,7 +836,9 @@ pub(crate) fn meta_keycap(ui: &mut Ui, icons: &mut IconCache, p: Palette) {
 
 pub(crate) fn keycap(ui: &mut Ui, label: &str, p: Palette) {
     let font = theme::semibold(12.0);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, p.text());
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, p.text());
     let size = vec2((galley.size().x + 18.0).max(36.0), 28.0);
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     ui.painter().rect(
@@ -890,7 +866,9 @@ pub(crate) fn action_pill(
     p: Palette,
 ) -> Response {
     let font = theme::semibold(13.0);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
     let icon_w = if glyph.is_some() { 20.0 } else { 0.0 };
     let size = vec2(galley.size().x + icon_w + 28.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
@@ -924,8 +902,13 @@ pub(crate) fn action_pill(
         Stroke::new(1.0, p.glass(0.10))
     };
 
-    ui.painter()
-        .rect(draw_rect, draw_rect.height() / 2.0, fill, stroke, egui::StrokeKind::Inside);
+    ui.painter().rect(
+        draw_rect,
+        draw_rect.height() / 2.0,
+        fill,
+        stroke,
+        egui::StrokeKind::Inside,
+    );
 
     let content_w = icon_w + galley.size().x;
     let mut x = draw_rect.center().x - content_w / 2.0;
@@ -945,7 +928,9 @@ pub(crate) fn action_pill(
 fn destructive_pill(ui: &mut Ui, label: &str, p: Palette) -> Response {
     let danger = Color32::from_rgb(165, 41, 49);
     let font = theme::semibold(13.0);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::WHITE);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, Color32::WHITE);
     let size = vec2(galley.size().x + 28.0, 34.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let response = widgets::named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);

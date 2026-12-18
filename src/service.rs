@@ -68,8 +68,15 @@ pub enum ServiceError {
 type TransferReply = (u64, Result<Vec<lan_mouse_ipc::TransferStatus>, String>);
 
 enum OutboundControlReply {
-    WorkspaceReplicated { target: String, acknowledged: Vec<(String, crate::workspace::Revision)>, failed: bool },
-    PeerProfile { fingerprint: String, outcome: crate::peer_control::SendOutcome },
+    WorkspaceReplicated {
+        target: String,
+        acknowledged: Vec<(String, crate::workspace::Revision)>,
+        failed: bool,
+    },
+    PeerProfile {
+        fingerprint: String,
+        outcome: crate::peer_control::SendOutcome,
+    },
     LayoutSync {
         handle: ClientHandle,
         revision: u64,
@@ -173,7 +180,6 @@ struct Incoming {
 
 impl Service {
     pub async fn new(mut config: Config) -> Result<Self, ServiceError> {
-
         // load certificate
         let cert = crypto::load_or_generate_key_and_cert(config.cert_path())?;
         let public_key_fingerprint = crypto::certificate_fingerprint(&cert);
@@ -182,7 +188,9 @@ impl Service {
         let frontend_listener = AsyncFrontendListener::new().await?;
         config.prune_revoked_clients()?;
         let client_manager = ClientManager::default();
-        for client in config.clients() { client_manager.add_with_config(client); }
+        for client in config.clients() {
+            client_manager.add_with_config(client);
+        }
 
         let authorized_keys = Arc::new(RwLock::new(config.authorized_fingerprints()));
         let clipboard = crate::clipboard::Clipboard::new(
@@ -495,9 +503,9 @@ impl Service {
                         .await;
                 }
             }
-            FrontendRequest::ReportDisplaySize((w,h)) => {
+            FrontendRequest::ReportDisplaySize((w, h)) => {
                 if w > 0 && h > 0 && w <= 32768 && h <= 32768 {
-                    self.local_gui_screen_size = Some((w,h));
+                    self.local_gui_screen_size = Some((w, h));
                     self.refresh_local_profile();
                 }
             }
@@ -553,9 +561,16 @@ impl Service {
                 if let Some(size) = screen_size.filter(|(w, h)| *w > 0 && *h > 0) {
                     self.local_gui_screen_size = Some(size);
                 }
-                if self.clipboard_trust(handle).verified.is_some_and(|key| self.workspace.member(&key).is_some()) {
+                if self
+                    .clipboard_trust(handle)
+                    .verified
+                    .is_some_and(|key| self.workspace.member(&key).is_some())
+                {
                     if let Err(err) = self.move_workspace_edge(handle, pos, offset) {
-                        self.notify_frontend(FrontendEvent::LayoutSync { handle, outcome: lan_mouse_ipc::LayoutSyncOutcome::DiskError(err) });
+                        self.notify_frontend(FrontendEvent::LayoutSync {
+                            handle,
+                            outcome: lan_mouse_ipc::LayoutSyncOutcome::DiskError(err),
+                        });
                     }
                     return;
                 }
@@ -574,7 +589,11 @@ impl Service {
                 if let Some(size) = screen_size.filter(|(w, h)| *w > 0 && *h > 0) {
                     self.local_gui_screen_size = Some(size);
                 }
-                if let Some(key) = self.clipboard_trust(handle).verified.filter(|key| self.workspace.member(key).is_some()) {
+                if let Some(key) = self
+                    .clipboard_trust(handle)
+                    .verified
+                    .filter(|key| self.workspace.member(key).is_some())
+                {
                     self.workspace_acks.remove(&key);
                     self.workspace_retry.remove(&key);
                     self.replicate_workspace();
@@ -604,10 +623,19 @@ impl Service {
                 }
             }
             FrontendRequest::Activate(handle, active) => {
-                if let Some(key) = self.clipboard_trust(handle).verified.filter(|key| self.workspace.member(key).is_some()) {
+                if let Some(key) = self
+                    .clipboard_trust(handle)
+                    .verified
+                    .filter(|key| self.workspace.member(key).is_some())
+                {
                     self.config.set_workspace_sharing(&key, active);
-                    if let Err(error) = self.apply_workspace_state() { self.notify_frontend(FrontendEvent::Error(error)); }
-                } else { self.set_client_active(handle, active); self.save_config(); }
+                    if let Err(error) = self.apply_workspace_state() {
+                        self.notify_frontend(FrontendEvent::Error(error));
+                    }
+                } else {
+                    self.set_client_active(handle, active);
+                    self.save_config();
+                }
             }
             FrontendRequest::AuthorizeKey(desc, fp) => {
                 self.add_authorized_key(desc, fp);
@@ -621,9 +649,18 @@ impl Service {
             FrontendRequest::Delete(handle) => {
                 if let Some(fingerprint) = self.clipboard_trust(handle).verified {
                     if self.workspace.member(&fingerprint).is_some() {
-                        if let Err(error) = self.remove_workspace_member(&fingerprint) { self.notify_frontend(FrontendEvent::Error(error)); }
-                    } else { self.remove_authorized_key(fingerprint); self.remove_client(handle); self.save_config(); }
-                } else { self.remove_client(handle); self.save_config(); }
+                        if let Err(error) = self.remove_workspace_member(&fingerprint) {
+                            self.notify_frontend(FrontendEvent::Error(error));
+                        }
+                    } else {
+                        self.remove_authorized_key(fingerprint);
+                        self.remove_client(handle);
+                        self.save_config();
+                    }
+                } else {
+                    self.remove_client(handle);
+                    self.save_config();
+                }
             }
             FrontendRequest::EnableCapture => self.capture.reenable(),
             FrontendRequest::ReleaseCapture => self.capture.release(),
@@ -656,8 +693,13 @@ impl Service {
             FrontendRequest::Sync => self.sync_frontend(),
             FrontendRequest::RemoveAuthorizedKey(key) => {
                 if self.workspace.member(&key).is_some() {
-                    if let Err(error) = self.remove_workspace_member(&key) { self.notify_frontend(FrontendEvent::Error(error)); }
-                } else { self.remove_authorized_key(key); self.save_config(); }
+                    if let Err(error) = self.remove_workspace_member(&key) {
+                        self.notify_frontend(FrontendEvent::Error(error));
+                    }
+                } else {
+                    self.remove_authorized_key(key);
+                    self.save_config();
+                }
             }
             FrontendRequest::UpdateEnterHook(handle, enter_hook) => {
                 self.update_enter_hook(handle, enter_hook)
@@ -671,16 +713,37 @@ impl Service {
 
     fn save_release_shortcut(&mut self, keys: Vec<String>) -> Result<Vec<String>, String> {
         use input_event::scancode::{Linux, Windows};
-        let keys = keys.into_iter().map(|key| serde_json::from_value::<Linux>(serde_json::Value::String(key))
-            .map_err(|_| "Unsupported shortcut key.".to_owned())).collect::<Result<Vec<_>, _>>()?;
-        let modifiers = [Linux::KeyLeftCtrl, Linux::KeyRightCtrl, Linux::KeyLeftAlt, Linux::KeyRightalt,
-            Linux::KeyLeftShift, Linux::KeyRightShift, Linux::KeyLeftMeta, Linux::KeyRightmeta];
-        if !(2..=5).contains(&keys.len()) || !keys.iter().any(|key| modifiers.contains(key))
+        let keys = keys
+            .into_iter()
+            .map(|key| {
+                serde_json::from_value::<Linux>(serde_json::Value::String(key))
+                    .map_err(|_| "Unsupported shortcut key.".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let modifiers = [
+            Linux::KeyLeftCtrl,
+            Linux::KeyRightCtrl,
+            Linux::KeyLeftAlt,
+            Linux::KeyRightalt,
+            Linux::KeyLeftShift,
+            Linux::KeyRightShift,
+            Linux::KeyLeftMeta,
+            Linux::KeyRightmeta,
+        ];
+        if !(2..=5).contains(&keys.len())
+            || !keys.iter().any(|key| modifiers.contains(key))
             || keys.iter().collect::<HashSet<_>>().len() != keys.len()
-            || keys.iter().any(|key| *key == Linux::KeyReserved || Windows::try_from(*key).is_err()) {
-            return Err("Choose a shortcut with at least two distinct keys, including a modifier.".into());
+            || keys
+                .iter()
+                .any(|key| *key == Linux::KeyReserved || Windows::try_from(*key).is_err())
+        {
+            return Err(
+                "Choose a shortcut with at least two distinct keys, including a modifier.".into(),
+            );
         }
-        self.config.save_release_bind(keys.clone()).map_err(|error| format!("Could not save shortcut: {error}"))?;
+        self.config
+            .save_release_bind(keys.clone())
+            .map_err(|error| format!("Could not save shortcut: {error}"))?;
         self.capture.set_release_bind(keys.clone());
         log::info!("updated input recovery shortcut");
         Ok(keys.iter().map(|key| format!("{key:?}")).collect())
@@ -712,8 +775,16 @@ impl Service {
                 let tx = tx.clone();
                 async move {
                     let (reply, result) = tokio::sync::oneshot::channel();
-                    tx.send(PairingUpdate::Persist { id, hosting, peer, reply }).map_err(|_| "local service is shutting down".to_owned())?;
-                    result.await.map_err(|_| "local service did not save the pairing".to_owned())?
+                    tx.send(PairingUpdate::Persist {
+                        id,
+                        hosting,
+                        peer,
+                        reply,
+                    })
+                    .map_err(|_| "local service is shutting down".to_owned())?;
+                    result
+                        .await
+                        .map_err(|_| "local service did not save the pairing".to_owned())?
                 }
             };
             let result = match request {
@@ -736,7 +807,8 @@ impl Service {
                     .await
                 }
                 PairingRequest::Join(address, code) => {
-                    pairing::join(address, cert, input_port, resolution, code, cancel, persist).await
+                    pairing::join(address, cert, input_port, resolution, code, cancel, persist)
+                        .await
                 }
             };
             let _ = tx.send(PairingUpdate::Finished {
@@ -767,33 +839,62 @@ impl Service {
                     });
                 }
             }
-            PairingUpdate::Persist { id, hosting, peer, reply } => {
-                let result = if self.pairing.as_ref().is_some_and(|(active, cancel)| *active == id && !cancel.is_cancelled()) {
-                    log::info!("authenticated pairing request {id}, saving peer {}", peer.address);
+            PairingUpdate::Persist {
+                id,
+                hosting,
+                peer,
+                reply,
+            } => {
+                let result = if self
+                    .pairing
+                    .as_ref()
+                    .is_some_and(|(active, cancel)| *active == id && !cancel.is_cancelled())
+                {
+                    log::info!(
+                        "authenticated pairing request {id}, saving peer {}",
+                        peer.address
+                    );
                     self.persist_pairing(peer, hosting).await.map(|_| ())
-                } else { Err("pairing was canceled".into()) };
-                if let Err(error) = &result { log::warn!("pairing {id} save failed: {error}"); }
+                } else {
+                    Err("pairing was canceled".into())
+                };
+                if let Err(error) = &result {
+                    log::warn!("pairing {id} save failed: {error}");
+                }
                 let _ = reply.send(result);
             }
-            PairingUpdate::Finished { id, hosting, result } => {
+            PairingUpdate::Finished {
+                id,
+                hosting,
+                result,
+            } => {
                 let Some((active, cancel)) = &self.pairing else {
                     return;
                 };
                 if *active != id {
                     return;
                 }
-                let result = if cancel.is_cancelled() && !matches!(result, Ok(_) | Err(pairing::PairError::SavedUnconfirmed)) {
+                let result = if cancel.is_cancelled()
+                    && !matches!(result, Ok(_) | Err(pairing::PairError::SavedUnconfirmed))
+                {
                     Err(pairing::PairError::Canceled)
-                } else { result };
+                } else {
+                    result
+                };
                 self.pairing = None;
                 if let Some(discovery) = self.discovery.as_mut() {
                     discovery.set_pairing(None);
                 }
                 let result = match result {
-                    Ok(peer) => self.add_workspace_pair(&peer, hosting).map(|_| peer.address),
+                    Ok(peer) => self
+                        .add_workspace_pair(&peer, hosting)
+                        .map(|_| peer.address),
                     Err(error) => Err(error.to_string()),
                 };
-                match &result { Ok(addr) => log::info!("pairing {id} completed with {addr}"), Err(error) => log::warn!("pairing {id} failed: {error}") }
+                match &result {
+                    Ok(addr) => log::info!("pairing {id} completed with {addr}"),
+                    Err(error) => log::warn!("pairing {id} failed: {error}"),
+                }
                 self.notify_frontend(FrontendEvent::PairingFinished { id, result });
             }
         }
@@ -835,7 +936,8 @@ impl Service {
         }
         if let Some((_, config, _)) = &existing {
             for client in clients.iter_mut().filter(|client| {
-                client.port == config.port && client.hostname == config.hostname
+                client.port == config.port
+                    && client.hostname == config.hostname
                     && client.ips.len() == config.fix_ips.len()
                     && config.fix_ips.iter().all(|ip| client.ips.contains(ip))
             }) {
@@ -863,8 +965,7 @@ impl Service {
                 && clients.iter().all(|client| client.pos != *edge)
         })
         .unwrap_or(preferred_edge);
-        let new_client = existing.is_none()
-        .then(|| ConfigClient {
+        let new_client = existing.is_none().then(|| ConfigClient {
             hostname: Some(peer.address.ip().to_string()),
             device_info: peer.device_info.clone(),
             paired_fingerprint: Some(peer.fingerprint.clone()),
@@ -892,9 +993,10 @@ impl Service {
         self.notify_frontend(FrontendEvent::AuthorizedUpdated(keys));
         if let Some(client) = new_client {
             let active = client.active;
-            let handle = self
-                .client_manager
-                .add_with_config(ConfigClient { active: false, ..client });
+            let handle = self.client_manager.add_with_config(ConfigClient {
+                active: false,
+                ..client
+            });
             if active {
                 self.activate_client(handle);
             }
@@ -911,12 +1013,19 @@ impl Service {
             config.port = peer.address.port();
             let pos = config.pos;
             self.client_manager.set_config(handle, config);
-            if first_pairing && !state.active && self.client_manager.client_at(pos).is_none() { self.activate_client(handle); self.save_config(); }
+            if first_pairing && !state.active && self.client_manager.client_at(pos).is_none() {
+                self.activate_client(handle);
+                self.save_config();
+            }
             self.broadcast_client(handle);
         }
         if first_pairing {
-            if self.capture_error.is_some() { self.capture.reenable(); }
-            if self.emulation_error.is_some() { self.emulation.reenable(); }
+            if self.capture_error.is_some() {
+                self.capture.reenable();
+            }
+            if self.emulation_error.is_some() {
+                self.emulation.reenable();
+            }
             self.file_transfer.enable_default_receiver(self.port).await;
         }
         self.refresh_network();
@@ -1168,7 +1277,10 @@ impl Service {
         addrs
     }
 
-    fn resolve_paired_peer(&self, handle: ClientHandle) -> Option<(String, String, Vec<SocketAddr>)> {
+    fn resolve_paired_peer(
+        &self,
+        handle: ClientHandle,
+    ) -> Option<(String, String, Vec<SocketAddr>)> {
         let (config, state) = self.client_manager.get_state(handle)?;
         let trust = self.clipboard_trust(handle);
         let fp = trust.verified?;
@@ -1202,10 +1314,19 @@ impl Service {
         if !self.config.crossing_sync().has_pairing(fingerprint) {
             return Err("Peer has no active code pairing.".into());
         }
-        let explicit: Vec<_> = self.client_manager.get_client_states().into_iter()
-            .filter(|(_, config, _)| config.paired_fingerprint.as_deref() == Some(fingerprint)).map(|(handle, _, _)| handle).collect();
-        if explicit.len() == 1 { return Ok(explicit[0]); }
-        if explicit.len() > 1 { return Err("Duplicate device identity in configuration.".into()); }
+        let explicit: Vec<_> = self
+            .client_manager
+            .get_client_states()
+            .into_iter()
+            .filter(|(_, config, _)| config.paired_fingerprint.as_deref() == Some(fingerprint))
+            .map(|(handle, _, _)| handle)
+            .collect();
+        if explicit.len() == 1 {
+            return Ok(explicit[0]);
+        }
+        if explicit.len() > 1 {
+            return Err("Duplicate device identity in configuration.".into());
+        }
         let paired_addrs: Vec<SocketAddr> = self
             .config
             .clipboard_pairings()
@@ -1216,9 +1337,10 @@ impl Service {
             .collect();
         let mut matches = Vec::new();
         for (handle, config, state) in self.client_manager.get_client_states() {
-            if config.paired_fingerprint.is_none() && paired_addrs
-                .iter()
-                .any(|addr| clipboard_address_matches(&config, &state, *addr))
+            if config.paired_fingerprint.is_none()
+                && paired_addrs
+                    .iter()
+                    .any(|addr| clipboard_address_matches(&config, &state, *addr))
             {
                 matches.push(handle);
             }
@@ -1232,7 +1354,10 @@ impl Service {
         }
     }
 
-    fn resolve_addrs_for_fingerprint(&self, fingerprint: &str) -> Option<(String, Vec<SocketAddr>)> {
+    fn resolve_addrs_for_fingerprint(
+        &self,
+        fingerprint: &str,
+    ) -> Option<(String, Vec<SocketAddr>)> {
         let handle = self.resolve_client_by_fingerprint(fingerprint).ok()?;
         let (_, name, addrs) = self.resolve_paired_peer(handle)?;
         Some((name, addrs))
@@ -1260,7 +1385,9 @@ impl Service {
             return Err("Selected device no longer exists.".into());
         };
         let displaced_handle = if prev_state.active {
-            self.client_manager.client_at(pos).filter(|other| *other != handle)
+            self.client_manager
+                .client_at(pos)
+                .filter(|other| *other != handle)
         } else {
             None
         };
@@ -1580,14 +1707,19 @@ impl Service {
         let response = match request {
             crate::peer_control::ControlRequest::WorkspaceRecord(record) => {
                 let result = self.receive_workspace_record(&fingerprint, record);
-                crate::peer_control::ControlResponse::WorkspaceAck { ok: result.is_ok(), error: result.err() }
+                crate::peer_control::ControlResponse::WorkspaceAck {
+                    ok: result.is_ok(),
+                    error: result.err(),
+                }
             }
             crate::peer_control::ControlRequest::GetDeviceInfo => {
                 if self.resolve_client_by_fingerprint(&fingerprint).is_ok() {
                     let mut info = crate::pairing::local_device_info();
                     info.resolution = self.local_display_size();
                     crate::peer_control::ControlResponse::DeviceInfo(info)
-                } else { crate::peer_control::ControlResponse::UnsupportedVersion }
+                } else {
+                    crate::peer_control::ControlResponse::UnsupportedVersion
+                }
             }
             crate::peer_control::ControlRequest::SetLayout {
                 edge,
@@ -1683,24 +1815,63 @@ impl Service {
 
     fn handle_outbound_control_reply(&mut self, reply: OutboundControlReply) {
         match reply {
-            OutboundControlReply::WorkspaceReplicated { target, acknowledged, failed } => {
+            OutboundControlReply::WorkspaceReplicated {
+                target,
+                acknowledged,
+                failed,
+            } => {
                 self.workspace_in_flight.remove(&target);
                 let acks = self.workspace_acks.entry(target.clone()).or_default();
-                for (key, revision) in acknowledged { acks.insert(key, revision); }
-                if failed { self.workspace_retry.insert(target.clone(), Instant::now() + Duration::from_secs(5)); } else { self.workspace_retry.remove(&target); }
+                for (key, revision) in acknowledged {
+                    acks.insert(key, revision);
+                }
+                if failed {
+                    self.workspace_retry
+                        .insert(target.clone(), Instant::now() + Duration::from_secs(5));
+                } else {
+                    self.workspace_retry.remove(&target);
+                }
                 self.finish_workspace_layouts(failed.then_some(target.as_str()));
                 self.broadcast_workspace();
             }
-            OutboundControlReply::PeerProfile { fingerprint, outcome } => {
+            OutboundControlReply::PeerProfile {
+                fingerprint,
+                outcome,
+            } => {
                 if let Ok(handle) = self.resolve_client_by_fingerprint(&fingerprint) {
-                    let reachable = matches!(outcome, crate::peer_control::SendOutcome::Response(crate::peer_control::ControlResponse::DeviceInfo(_)));
+                    let reachable = matches!(
+                        outcome,
+                        crate::peer_control::SendOutcome::Response(
+                            crate::peer_control::ControlResponse::DeviceInfo(_)
+                        )
+                    );
                     self.client_manager.set_peer_reachable(handle, reachable);
-                    if let crate::peer_control::SendOutcome::Response(crate::peer_control::ControlResponse::DeviceInfo(info)) = outcome {
+                    if let crate::peer_control::SendOutcome::Response(
+                        crate::peer_control::ControlResponse::DeviceInfo(info),
+                    ) = outcome
+                    {
                         let old = self.workspace.clone();
-                        if self.workspace.refresh_profile(&fingerprint, info.clone(), None, &self.public_key_fingerprint).unwrap_or(false) {
-                            if let Err(error) = self.apply_workspace_state() { self.workspace=old; log::warn!("could not sync peer profile: {error}"); }
-                        } else if let Some((mut config,_))=self.client_manager.get_state(handle) {
-                            if config.device_info.as_ref()!=Some(&info) {config.device_info=Some(info);self.client_manager.set_config(handle,config);self.save_config();}
+                        if self
+                            .workspace
+                            .refresh_profile(
+                                &fingerprint,
+                                info.clone(),
+                                None,
+                                &self.public_key_fingerprint,
+                            )
+                            .unwrap_or(false)
+                        {
+                            if let Err(error) = self.apply_workspace_state() {
+                                self.workspace = old;
+                                log::warn!("could not sync peer profile: {error}");
+                            }
+                        } else if let Some((mut config, _)) = self.client_manager.get_state(handle)
+                        {
+                            if config.device_info.as_ref() != Some(&info) {
+                                config.device_info = Some(info);
+                                self.client_manager.set_config(handle, config);
+                                self.save_config();
+                            }
                         }
                     }
                     self.broadcast_client(handle);
@@ -1741,7 +1912,9 @@ impl Service {
             } => {
                 let entry = match outcome {
                     crate::peer_control::SendOutcome::Response(
-                        crate::peer_control::ControlResponse::CrossingPushResult { ok: true, .. },
+                        crate::peer_control::ControlResponse::CrossingPushResult {
+                            ok: true, ..
+                        },
                     ) => (
                         lan_mouse_ipc::CrossingTransferState::Synced,
                         Some("Preset pushed to connected peer.".into()),
@@ -1801,9 +1974,7 @@ impl Service {
                         ),
                     },
                     crate::peer_control::SendOutcome::Response(
-                        crate::peer_control::ControlResponse::CrossingFetchResult {
-                            error, ..
-                        },
+                        crate::peer_control::ControlResponse::CrossingFetchResult { error, .. },
                     ) => (
                         lan_mouse_ipc::CrossingTransferState::WaitingForOwner,
                         Some(error.unwrap_or_else(|| {
@@ -1866,9 +2037,23 @@ impl Service {
             .config
             .clipboard_peer()
             .filter(|peer| candidates.iter().any(|(key, _)| *key == peer.fingerprint));
-        let configured_here = configured.as_ref().is_some_and(|peer| selected.as_ref().and_then(|(config,_)| config.paired_fingerprint.as_ref()).map_or_else(|| matches_selected(peer.address), |key| *key == peer.fingerprint));
-        let verified = if let Some(fingerprint) = selected.as_ref().and_then(|(config, _)| config.paired_fingerprint.clone()) {
-            candidates.iter().any(|(key, _)| *key == fingerprint).then_some(fingerprint)
+        let configured_here = configured.as_ref().is_some_and(|peer| {
+            selected
+                .as_ref()
+                .and_then(|(config, _)| config.paired_fingerprint.as_ref())
+                .map_or_else(
+                    || matches_selected(peer.address),
+                    |key| *key == peer.fingerprint,
+                )
+        });
+        let verified = if let Some(fingerprint) = selected
+            .as_ref()
+            .and_then(|(config, _)| config.paired_fingerprint.clone())
+        {
+            candidates
+                .iter()
+                .any(|(key, _)| *key == fingerprint)
+                .then_some(fingerprint)
         } else {
             let mut keys = self
                 .config
@@ -1914,9 +2099,17 @@ impl Service {
                 );
             }
             let handle = self.resolve_client_by_fingerprint(&fingerprint)?;
-            let (config, state) = self.client_manager.get_state(handle).ok_or("Selected peer no longer exists.")?;
-            if config.port != address.port() || !state.ips.contains(&address.ip()) && !config.fix_ips.contains(&address.ip()) {
-                return Err("Clipboard requires a known address and port of the chosen paired device.".into());
+            let (config, state) = self
+                .client_manager
+                .get_state(handle)
+                .ok_or("Selected peer no longer exists.")?;
+            if config.port != address.port()
+                || !state.ips.contains(&address.ip()) && !config.fix_ips.contains(&address.ip())
+            {
+                return Err(
+                    "Clipboard requires a known address and port of the chosen paired device."
+                        .into(),
+                );
             }
             Some(crate::clipboard::Peer {
                 fingerprint,
@@ -2009,7 +2202,10 @@ impl Service {
                     self.file_transfer.disable();
                     let (receiver, transfers) = self.file_transfer.state();
                     self.transfer_updates.borrow_and_update();
-                    self.notify_frontend(FrontendEvent::TransferUpdated { receiver, transfers });
+                    self.notify_frontend(FrontendEvent::TransferUpdated {
+                        receiver,
+                        transfers,
+                    });
                     self.save_input_port();
                 }
                 Err(e) => self
@@ -2023,11 +2219,17 @@ impl Service {
                 self.emulation_status = Status::Disabled;
                 self.emulation_error = Some(error.clone());
                 self.notify_frontend(FrontendEvent::EmulationStatus(self.emulation_status));
-                self.notify_frontend(FrontendEvent::InputBackendError { capture: false, error: Some(error) });
+                self.notify_frontend(FrontendEvent::InputBackendError {
+                    capture: false,
+                    error: Some(error),
+                });
             }
             EmulationEvent::EmulationEnabled => {
                 self.emulation_error = None;
-                self.notify_frontend(FrontendEvent::InputBackendError { capture: false, error: None });
+                self.notify_frontend(FrontendEvent::InputBackendError {
+                    capture: false,
+                    error: None,
+                });
                 self.emulation_status = Status::Enabled;
                 self.notify_frontend(FrontendEvent::EmulationStatus(self.emulation_status));
             }
@@ -2107,11 +2309,17 @@ impl Service {
                 self.capture_status = Status::Disabled;
                 self.capture_error = Some(error.clone());
                 self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
-                self.notify_frontend(FrontendEvent::InputBackendError { capture: true, error: Some(error) });
+                self.notify_frontend(FrontendEvent::InputBackendError {
+                    capture: true,
+                    error: Some(error),
+                });
             }
             ICaptureEvent::CaptureEnabled => {
                 self.capture_error = None;
-                self.notify_frontend(FrontendEvent::InputBackendError { capture: true, error: None });
+                self.notify_frontend(FrontendEvent::InputBackendError {
+                    capture: true,
+                    error: None,
+                });
                 self.capture_status = Status::Enabled;
                 self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
             }
@@ -2167,8 +2375,18 @@ impl Service {
         self.enumerate();
         self.notify_frontend(FrontendEvent::EmulationStatus(self.emulation_status));
         self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
-        if let Some(error) = self.capture_error.clone() { self.notify_frontend(FrontendEvent::InputBackendError { capture: true, error: Some(error) }); }
-        if let Some(error) = self.emulation_error.clone() { self.notify_frontend(FrontendEvent::InputBackendError { capture: false, error: Some(error) }); }
+        if let Some(error) = self.capture_error.clone() {
+            self.notify_frontend(FrontendEvent::InputBackendError {
+                capture: true,
+                error: Some(error),
+            });
+        }
+        if let Some(error) = self.emulation_error.clone() {
+            self.notify_frontend(FrontendEvent::InputBackendError {
+                capture: false,
+                error: Some(error),
+            });
+        }
         self.notify_frontend(FrontendEvent::PortChanged(self.port, None));
         self.notify_frontend(FrontendEvent::PairingHosts(self.pairing_hosts.clone()));
         self.broadcast_workspace();

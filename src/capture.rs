@@ -298,11 +298,16 @@ impl CaptureTask {
         loop {
             if let Err(e) = self.do_capture().await {
                 log::warn!("input capture exited: {e}");
-                let _ = self.event_tx.send(ICaptureEvent::CaptureFailed(e.to_string()));
+                let _ = self
+                    .event_tx
+                    .send(ICaptureEvent::CaptureFailed(e.to_string()));
             }
             if let Some(handle) = self.active_client.take() {
                 self.conn.close_connection(handle).await;
-                let _ = self.event_tx.send(ICaptureEvent::ClientLeft(handle, self.entry_fraction.take()));
+                let _ = self.event_tx.send(ICaptureEvent::ClientLeft(
+                    handle,
+                    self.entry_fraction.take(),
+                ));
             }
             self.ack_deadline = None;
             self.landing_fraction = None;
@@ -494,7 +499,8 @@ impl CaptureTask {
         log::trace!("({handle}): {event:?}");
 
         if capture.keys_pressed(&self.release_bind.borrow())
-            || capture.keys_pressed(&crate::config::DEFAULT_RELEASE_KEYS) {
+            || capture.keys_pressed(&crate::config::DEFAULT_RELEASE_KEYS)
+        {
             log::info!("releasing capture: release-bind pressed");
             return self.release_capture(capture).await;
         }
@@ -585,7 +591,8 @@ impl CaptureTask {
             const DUR: Duration = Duration::from_millis(500);
             debounce!(PREV_LOG, DUR, log::warn!("releasing capture: {e}"));
             if self.state == State::Sending {
-                self.edge_guard.on_peer_returned(self.get_pos(handle), Instant::now());
+                self.edge_guard
+                    .on_peer_returned(self.get_pos(handle), Instant::now());
             }
             // Funnel through release_capture so the leave_hook
             // fires and active_client is cleared (without this the

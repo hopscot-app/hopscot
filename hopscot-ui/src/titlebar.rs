@@ -4,8 +4,8 @@
 //! a top drag strip (double-click to maximize), and 8-way window edge resize handles.
 
 use egui::{
-    Color32, CursorIcon, Id, LayerId, Order, Rect, ResizeDirection, Sense, Stroke, Ui,
-    Vec2, ViewportCommand, pos2, vec2,
+    Color32, CursorIcon, Id, LayerId, Order, Rect, ResizeDirection, Sense, Stroke, Ui, Vec2,
+    ViewportCommand, pos2, vec2,
 };
 use hopscot_ui::{theme, widgets};
 
@@ -110,8 +110,10 @@ fn notch_button(
     let stroke = Stroke::new(1.35, fg);
     match kind {
         WindowAction::Minimize => {
-            ui.painter()
-                .line_segment([pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)], stroke);
+            ui.painter().line_segment(
+                [pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)],
+                stroke,
+            );
         }
         WindowAction::Maximize => {
             if maximized(ui.ctx()) {
@@ -129,10 +131,14 @@ fn notch_button(
             }
         }
         WindowAction::Close => {
-            ui.painter()
-                .line_segment([pos2(c.x - 4.2, c.y - 4.2), pos2(c.x + 4.2, c.y + 4.2)], stroke);
-            ui.painter()
-                .line_segment([pos2(c.x + 4.2, c.y - 4.2), pos2(c.x - 4.2, c.y + 4.2)], stroke);
+            ui.painter().line_segment(
+                [pos2(c.x - 4.2, c.y - 4.2), pos2(c.x + 4.2, c.y + 4.2)],
+                stroke,
+            );
+            ui.painter().line_segment(
+                [pos2(c.x + 4.2, c.y - 4.2), pos2(c.x - 4.2, c.y + 4.2)],
+                stroke,
+            );
         }
     }
     resp
@@ -240,7 +246,10 @@ pub fn draw(ui: &mut Ui, ctx: &egui::Context, palette: theme::Palette) -> bool {
 
     let buttons_rect = Rect::from_min_max(
         pos2(body.left() + NOTCH_PAD_IN, body.top() + NOTCH_TOP),
-        pos2(body.right() - NOTCH_PAD_EDGE, body.top() + NOTCH_TOP + NOTCH_BUTTON.y),
+        pos2(
+            body.right() - NOTCH_PAD_EDGE,
+            body.top() + NOTCH_TOP + NOTCH_BUTTON.y,
+        ),
     );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
@@ -274,13 +283,19 @@ fn resize_edges(ui: &mut Ui, ctx: &egui::Context) {
         ),
         (
             "ne",
-            Rect::from_min_max(pos2(s.right() - CORNER, s.top()), pos2(s.right(), s.top() + CORNER)),
+            Rect::from_min_max(
+                pos2(s.right() - CORNER, s.top()),
+                pos2(s.right(), s.top() + CORNER),
+            ),
             ResizeDirection::NorthEast,
             CursorIcon::ResizeNeSw,
         ),
         (
             "sw",
-            Rect::from_min_max(pos2(s.left(), s.bottom() - CORNER), pos2(s.left() + CORNER, s.bottom())),
+            Rect::from_min_max(
+                pos2(s.left(), s.bottom() - CORNER),
+                pos2(s.left() + CORNER, s.bottom()),
+            ),
             ResizeDirection::SouthWest,
             CursorIcon::ResizeNeSw,
         ),
@@ -292,25 +307,37 @@ fn resize_edges(ui: &mut Ui, ctx: &egui::Context) {
         ),
         (
             "n",
-            Rect::from_min_max(pos2(s.left() + CORNER, s.top()), pos2(s.right() - CORNER, s.top() + EDGE)),
+            Rect::from_min_max(
+                pos2(s.left() + CORNER, s.top()),
+                pos2(s.right() - CORNER, s.top() + EDGE),
+            ),
             ResizeDirection::North,
             CursorIcon::ResizeVertical,
         ),
         (
             "s",
-            Rect::from_min_max(pos2(s.left() + CORNER, s.bottom() - EDGE), pos2(s.right() - CORNER, s.bottom())),
+            Rect::from_min_max(
+                pos2(s.left() + CORNER, s.bottom() - EDGE),
+                pos2(s.right() - CORNER, s.bottom()),
+            ),
             ResizeDirection::South,
             CursorIcon::ResizeVertical,
         ),
         (
             "w",
-            Rect::from_min_max(pos2(s.left(), s.top() + CORNER), pos2(s.left() + EDGE, s.bottom() - CORNER)),
+            Rect::from_min_max(
+                pos2(s.left(), s.top() + CORNER),
+                pos2(s.left() + EDGE, s.bottom() - CORNER),
+            ),
             ResizeDirection::West,
             CursorIcon::ResizeHorizontal,
         ),
         (
             "e",
-            Rect::from_min_max(pos2(s.right() - EDGE, s.top() + CORNER), pos2(s.right(), s.bottom() - CORNER)),
+            Rect::from_min_max(
+                pos2(s.right() - EDGE, s.top() + CORNER),
+                pos2(s.right(), s.bottom() - CORNER),
+            ),
             ResizeDirection::East,
             CursorIcon::ResizeHorizontal,
         ),
@@ -334,22 +361,37 @@ mod tests {
         let ctx = egui::Context::default();
         let frame = eframe::Frame::_new_kittest();
         let render = |events| {
-            let mut output = ctx.run_ui(egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 650.0))),
-                events,
-                ..Default::default()
-            }, |ui| drag_strip(ui, &ctx, &frame));
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(900.0, 650.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| drag_strip(ui, &ctx, &frame),
+            );
             output.textures_delta.clear();
-            output.viewport_output[&egui::ViewportId::ROOT].commands.iter()
-                .filter(|command| matches!(command, ViewportCommand::StartDrag)).count()
+            output.viewport_output[&egui::ViewportId::ROOT]
+                .commands
+                .iter()
+                .filter(|command| matches!(command, ViewportCommand::StartDrag))
+                .count()
         };
         let pos = pos2(350.0, 20.0);
         let press = egui::Event::PointerButton {
-            pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE,
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
         };
         assert_eq!(render(vec![egui::Event::PointerMoved(pos)]), 0);
         assert_eq!(render(vec![press]), 0);
-        assert_eq!(render(vec![egui::Event::PointerMoved(pos + vec2(30.0, 0.0))]), 1);
-        assert_eq!(render(vec![egui::Event::PointerMoved(pos + vec2(60.0, 0.0))]), 0);
+        assert_eq!(
+            render(vec![egui::Event::PointerMoved(pos + vec2(30.0, 0.0))]),
+            1
+        );
+        assert_eq!(
+            render(vec![egui::Event::PointerMoved(pos + vec2(60.0, 0.0))]),
+            0
+        );
     }
 }

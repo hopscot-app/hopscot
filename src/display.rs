@@ -21,10 +21,7 @@ pub(crate) fn mirror_offset(
         };
         (extent > 0).then_some(extent as f32)
     };
-    let ratio = match (
-        sender_size.and_then(along),
-        receiver_size.and_then(along),
-    ) {
+    let ratio = match (sender_size.and_then(along), receiver_size.and_then(along)) {
         (Some(s), Some(r)) => s / r,
         _ => 1.0,
     };
@@ -168,7 +165,13 @@ mod tests {
             1.0
         );
         // Unknown display dimensions fall back to symmetric normalized negation
-        assert_eq!(mirror_offset(Position::Left, 0.4, None, Some((1920, 1080))), -0.4);
-        assert_eq!(mirror_offset(Position::Bottom, -0.6, Some((1920, 1080)), None), 0.6);
+        assert_eq!(
+            mirror_offset(Position::Left, 0.4, None, Some((1920, 1080))),
+            -0.4
+        );
+        assert_eq!(
+            mirror_offset(Position::Bottom, -0.6, Some((1920, 1080)), None),
+            0.6
+        );
     }
 }

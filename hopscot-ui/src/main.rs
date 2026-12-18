@@ -101,7 +101,7 @@ struct HopscotApp {
     workspace_peers: BTreeMap<ClientHandle, lan_mouse_ipc::WorkspaceRect>,
     workspace_pending: usize,
     workspace_saving: bool,
-    reported_display: Option<(u32,u32)>,
+    reported_display: Option<(u32, u32)>,
     layout_sync_in_flight: BTreeSet<ClientHandle>,
     message: Option<String>,
     toast_shown: Option<(String, Instant)>,
@@ -421,14 +421,24 @@ impl HopscotApp {
                 self.crossing_design.set_received_shared(received);
                 self.crossing_sync = Some(snapshot);
             }
-            FrontendEvent::WorkspaceLayout { local, peers, pending } => {
+            FrontendEvent::WorkspaceLayout {
+                local,
+                peers,
+                pending,
+            } => {
                 self.workspace_local = local;
                 self.workspace_peers = peers.into_iter().collect();
                 self.workspace_pending = pending;
             }
             FrontendEvent::WorkspaceLayoutSaved(result) => {
                 self.workspace_saving = false;
-                self.message = Some(result.map(|_| "Workspace arrangement saved. Synchronizing automatically.".to_owned()).unwrap_or_else(|error| error));
+                self.message = Some(
+                    result
+                        .map(|_| {
+                            "Workspace arrangement saved. Synchronizing automatically.".to_owned()
+                        })
+                        .unwrap_or_else(|error| error),
+                );
             }
             FrontendEvent::LayoutSync { handle, outcome } => {
                 self.layout_sync_in_flight.remove(&handle);
@@ -555,7 +565,11 @@ impl HopscotApp {
             }
             FrontendEvent::Error(error) => self.message = Some(error),
             FrontendEvent::InputBackendError { capture, error } => {
-                if capture { self.capture_error = error; } else { self.emulation_error = error; }
+                if capture {
+                    self.capture_error = error;
+                } else {
+                    self.emulation_error = error;
+                }
             }
             FrontendEvent::CaptureStatus(status) => {
                 self.capture_enabled = status == Status::Enabled
@@ -594,8 +608,7 @@ impl HopscotApp {
                         code,
                         ips,
                         port,
-                        expires_at: Instant::now()
-                            + Duration::from_secs(seconds),
+                        expires_at: Instant::now() + Duration::from_secs(seconds),
                         lifetime: Duration::from_secs(seconds),
                     });
                 }
@@ -752,13 +765,21 @@ impl HopscotApp {
                     (Page::Diagnostics, "Diagnostics", theme::glyph::RADIO),
                 ] {
                     let selected = self.page == page;
-                    let response = widgets::sidebar_item(ui, title, selected, t, p, |ui, point, color| {
-                        if page == Page::FileTransfers {
-                            self.effect_icons.paint_at(ui.ctx(), ui.painter(), point, 16.0, file_transfer::SHARE_ICON, color);
-                        } else {
-                            widgets::icon_at(ui, point, icon, 16.0, color);
-                        }
-                    });
+                    let response =
+                        widgets::sidebar_item(ui, title, selected, t, p, |ui, point, color| {
+                            if page == Page::FileTransfers {
+                                self.effect_icons.paint_at(
+                                    ui.ctx(),
+                                    ui.painter(),
+                                    point,
+                                    16.0,
+                                    file_transfer::SHARE_ICON,
+                                    color,
+                                );
+                            } else {
+                                widgets::icon_at(ui, point, icon, 16.0, color);
+                            }
+                        });
                     if response.clicked() {
                         self.page = page;
                     }
@@ -912,10 +933,16 @@ impl HopscotApp {
                             if widgets::pill(ui, "Accept", Some(theme::glyph::CHECK), true, p)
                                 .clicked()
                             {
-                                command = Some(TransferCommand::Accept { id: offer.id.clone() });
+                                command = Some(TransferCommand::Accept {
+                                    id: offer.id.clone(),
+                                });
                             }
-                            if widgets::destructive_pill(ui, "Decline", theme::glyph::X, p).clicked() {
-                                command = Some(TransferCommand::Decline { id: offer.id.clone() });
+                            if widgets::destructive_pill(ui, "Decline", theme::glyph::X, p)
+                                .clicked()
+                            {
+                                command = Some(TransferCommand::Decline {
+                                    id: offer.id.clone(),
+                                });
                             }
                         });
                     });
@@ -1005,11 +1032,9 @@ impl HopscotApp {
         let max_w = ui.available_width().min(672.0);
         ui.vertical_centered(|ui| {
             ui.allocate_ui(Vec2::new(max_w, 0.0), |ui| {
-                ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    match self.pair_tab {
-                        PairTab::Share => self.pair_host_card(ui),
-                        PairTab::Connect => self.pair_join_card(ui),
-                    }
+                ui.with_layout(Layout::top_down(Align::Min), |ui| match self.pair_tab {
+                    PairTab::Share => self.pair_host_card(ui),
+                    PairTab::Connect => self.pair_join_card(ui),
                 });
             });
         });
@@ -1147,14 +1172,27 @@ impl HopscotApp {
                                     .color(p.text()),
                             );
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if ui.add_enabled_ui(display_ip.parse::<SocketAddr>().is_ok(), |ui| {
-                                    widgets::pill(ui, "Copy IP", Some(theme::glyph::COPY), false, p)
-                                }).inner.clicked()
+                                if ui
+                                    .add_enabled_ui(
+                                        display_ip.parse::<SocketAddr>().is_ok(),
+                                        |ui| {
+                                            widgets::pill(
+                                                ui,
+                                                "Copy IP",
+                                                Some(theme::glyph::COPY),
+                                                false,
+                                                p,
+                                            )
+                                        },
+                                    )
+                                    .inner
+                                    .clicked()
                                 {
-                                    self.message = Some(match copy_pair_address(ui.ctx(), &display_ip) {
-                                        Ok(()) => format!("Copied {display_ip}"),
-                                        Err(error) => error,
-                                    });
+                                    self.message =
+                                        Some(match copy_pair_address(ui.ctx(), &display_ip) {
+                                            Ok(()) => format!("Copied {display_ip}"),
+                                            Err(error) => error,
+                                        });
                                 }
                             });
                         },
@@ -1213,7 +1251,8 @@ impl HopscotApp {
                         });
                     });
                     ui.add_space(4.0);
-                    let fraction = (remaining.as_secs_f32() / code_lifetime.as_secs_f32()).clamp(0.0, 1.0);
+                    let fraction =
+                        (remaining.as_secs_f32() / code_lifetime.as_secs_f32()).clamp(0.0, 1.0);
                     let (bar_rect, _) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 6.0),
                         egui::Sense::hover(),
@@ -1251,7 +1290,6 @@ impl HopscotApp {
                                 .clicked();
                         });
                     });
-
 
                     if regenerate {
                         if let Some(old_id) = self.pairing_id {
@@ -1509,9 +1547,17 @@ impl HopscotApp {
         arrive::card(ui, p, "settings-manual-peer", 2, |ui| {
             ui.set_min_width(ui.available_width());
             let id = ui.make_persistent_id("settings-manual-peer-expanded");
-            let mut expanded = ui.ctx().data(|data| data.get_temp::<bool>(id).unwrap_or(false));
-            let label = if expanded { "⌄  Add manually by hostname or IP" } else { "›  Add manually by hostname or IP" };
-            if widgets::pill(ui, label, None, false, p).clicked() { expanded = !expanded; }
+            let mut expanded = ui
+                .ctx()
+                .data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+            let label = if expanded {
+                "⌄  Add manually by hostname or IP"
+            } else {
+                "›  Add manually by hostname or IP"
+            };
+            if widgets::pill(ui, label, None, false, p).clicked() {
+                expanded = !expanded;
+            }
             ui.ctx().data_mut(|data| data.insert_temp(id, expanded));
             if expanded {
                 ui.add_space(6.0);
@@ -1878,8 +1924,17 @@ impl HopscotApp {
                 p,
             );
             ui.add_space(12.0);
-            if let Some(error) = &self.capture_error { ui.label(RichText::new(format!("Capture unavailable: {error}")).color(p.text_dim())); }
-            if let Some(error) = &self.emulation_error { ui.label(RichText::new(format!("Receiving input unavailable: {error}")).color(p.text_dim())); }
+            if let Some(error) = &self.capture_error {
+                ui.label(
+                    RichText::new(format!("Capture unavailable: {error}")).color(p.text_dim()),
+                );
+            }
+            if let Some(error) = &self.emulation_error {
+                ui.label(
+                    RichText::new(format!("Receiving input unavailable: {error}"))
+                        .color(p.text_dim()),
+                );
+            }
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
                 self.effect_icons
@@ -1930,7 +1985,13 @@ impl HopscotApp {
                 vertical_divider(ui, 22.0, p);
                 ui.add_space(4.0);
 
-                if ui.add_enabled(self.connected && self.release_bind.is_some(), egui::Button::new("Change shortcut")).clicked() {
+                if ui
+                    .add_enabled(
+                        self.connected && self.release_bind.is_some(),
+                        egui::Button::new("Change shortcut"),
+                    )
+                    .clicked()
+                {
                     self.release_recording = Some(Vec::new());
                 }
                 self.input_recovery_actions(ui);
@@ -2062,23 +2123,45 @@ impl HopscotApp {
     }
 
     fn release_shortcut_dialog(&mut self, ctx: &egui::Context) {
-        let Some(draft) = self.release_recording.as_mut() else { return };
+        let Some(draft) = self.release_recording.as_mut() else {
+            return;
+        };
         if !self.release_saving {
             let chord = ctx.input(|input| {
                 let modifiers = input.modifiers;
                 let mut keys = Vec::new();
-                if modifiers.ctrl { keys.push("KeyLeftCtrl".to_owned()); }
-                if modifiers.shift { keys.push("KeyLeftShift".to_owned()); }
-                if modifiers.alt { keys.push("KeyLeftAlt".to_owned()); }
-                if modifiers.mac_cmd || modifiers.command && !modifiers.ctrl { keys.push("KeyLeftMeta".to_owned()); }
+                if modifiers.ctrl {
+                    keys.push("KeyLeftCtrl".to_owned());
+                }
+                if modifiers.shift {
+                    keys.push("KeyLeftShift".to_owned());
+                }
+                if modifiers.alt {
+                    keys.push("KeyLeftAlt".to_owned());
+                }
+                if modifiers.mac_cmd || modifiers.command && !modifiers.ctrl {
+                    keys.push("KeyLeftMeta".to_owned());
+                }
                 for event in &input.events {
-                    if let egui::Event::Key { key, physical_key, pressed: true, repeat: false, .. } = event {
-                        if let Some(key) = release_key_name(physical_key.unwrap_or(*key)) { keys.push(key); }
+                    if let egui::Event::Key {
+                        key,
+                        physical_key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } = event
+                    {
+                        if let Some(key) = release_key_name(physical_key.unwrap_or(*key)) {
+                            keys.push(key);
+                        }
                     }
                 }
                 keys
             });
-            if chord.len() >= 2 && (chord.len() >= draft.len() || chord.last().is_some_and(|key| !key.starts_with("KeyLeft"))) {
+            if chord.len() >= 2
+                && (chord.len() >= draft.len()
+                    || chord.last().is_some_and(|key| !key.starts_with("KeyLeft")))
+            {
                 *draft = chord;
             }
         }
@@ -2101,9 +2184,19 @@ impl HopscotApp {
                 save = ui.add_enabled(!self.release_saving && draft.len() >= 2, egui::Button::new("Save shortcut")).clicked();
             });
         });
-        if cancel { self.release_recording = None; }
-        else if reset || save {
-            let keys = if reset { vec!["KeyLeftCtrl".into(), "KeyLeftShift".into(), "KeyLeftAlt".into(), "KeyLeftMeta".into()] } else { draft.clone() };
+        if cancel {
+            self.release_recording = None;
+        } else if reset || save {
+            let keys = if reset {
+                vec![
+                    "KeyLeftCtrl".into(),
+                    "KeyLeftShift".into(),
+                    "KeyLeftAlt".into(),
+                    "KeyLeftMeta".into(),
+                ]
+            } else {
+                draft.clone()
+            };
             self.release_saving = true;
             self.request(FrontendRequest::SaveReleaseShortcut(keys));
         }
@@ -2115,9 +2208,29 @@ impl HopscotApp {
 
         let p = self.palette;
         for (label, request, tip) in [
-            ("Release input now", FrontendRequest::ReleaseCapture, "Return control to this computer."),
-            (if self.capture_enabled { "Restart capture" } else { "Enable capture" }, FrontendRequest::EnableCapture, "Reopen the backend that sends keyboard and mouse input to other computers."),
-            (if self.emulation_enabled { "Restart receiving input" } else { "Enable receiving input" }, FrontendRequest::EnableEmulation, "Reopen the backend that receives keyboard and mouse input from other computers."),
+            (
+                "Release input now",
+                FrontendRequest::ReleaseCapture,
+                "Return control to this computer.",
+            ),
+            (
+                if self.capture_enabled {
+                    "Restart capture"
+                } else {
+                    "Enable capture"
+                },
+                FrontendRequest::EnableCapture,
+                "Reopen the backend that sends keyboard and mouse input to other computers.",
+            ),
+            (
+                if self.emulation_enabled {
+                    "Restart receiving input"
+                } else {
+                    "Enable receiving input"
+                },
+                FrontendRequest::EnableEmulation,
+                "Reopen the backend that receives keyboard and mouse input from other computers.",
+            ),
         ] {
             let button = ui
                 .add_enabled_ui(self.connected, |ui| {
@@ -2125,10 +2238,7 @@ impl HopscotApp {
                         .pill_svg(ui, label, settings_icon!("retry"), false, p)
                 })
                 .inner;
-            if button
-                .on_hover_text(tip)
-                .clicked()
-            {
+            if button.on_hover_text(tip).clicked() {
                 self.request(request);
                 self.message = Some(format!("{label} requested."));
             }
@@ -2592,10 +2702,16 @@ impl eframe::App for HopscotApp {
         }
         if self.connected {
             if let Some(size) = Self::local_measured_screen_size(&ctx) {
-                if self.reported_display != Some(size) { self.reported_display=Some(size); self.request(FrontendRequest::ReportDisplaySize(size)); }
+                if self.reported_display != Some(size) {
+                    self.reported_display = Some(size);
+                    self.request(FrontendRequest::ReportDisplaySize(size));
+                }
             }
         }
-        if self.capabilities.file_transfer && self.page == Page::FileTransfers && !self.file_transfer.is_receiving_tab() {
+        if self.capabilities.file_transfer
+            && self.page == Page::FileTransfers
+            && !self.file_transfer.is_receiving_tab()
+        {
             let dropped = ctx.input(|i| i.raw.dropped_files.clone());
             if !dropped.is_empty() {
                 self.file_transfer.begin_dropped_files(&dropped, &ctx);
@@ -2638,9 +2754,13 @@ impl eframe::App for HopscotApp {
             file_transfer_capable: self.capabilities.file_transfer,
         };
         if let Some(tray_handle) = &mut self.tray {
-            let recipients = self.devices.iter().filter_map(|(handle, device)| {
-                tray::TrayRecipient::new(*handle, &device.config, &device.state)
-            }).collect();
+            let recipients = self
+                .devices
+                .iter()
+                .filter_map(|(handle, device)| {
+                    tray::TrayRecipient::new(*handle, &device.config, &device.state)
+                })
+                .collect();
             let feedback = tray_handle.picker_feedback();
             tray_handle.sync(snapshot, recipients);
             if let Some((title, detail)) = feedback {
@@ -2775,7 +2895,11 @@ fn pair_card(
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
-                ui.label(RichText::new(note).font(theme::regular(12.0)).color(palette.text_dim()));
+                ui.label(
+                    RichText::new(note)
+                        .font(theme::regular(12.0))
+                        .color(palette.text_dim()),
+                );
             });
     });
 }
@@ -2968,12 +3092,32 @@ fn release_key_name(key: egui::Key) -> Option<String> {
         Key::ArrowRight => Some("KeyRight".into()),
         Key::ArrowUp => Some("KeyUp".into()),
         Key::ArrowDown => Some("KeyDown".into()),
-        Key::Enter | Key::Tab | Key::Space | Key::Backspace | Key::Delete | Key::Home | Key::End | Key::Insert => Some(format!("Key{key:?}")),
+        Key::Enter
+        | Key::Tab
+        | Key::Space
+        | Key::Backspace
+        | Key::Delete
+        | Key::Home
+        | Key::End
+        | Key::Insert => Some(format!("Key{key:?}")),
         _ => {
             let name = format!("{key:?}");
-            if name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase() { return Some(format!("Key{name}")); }
-            if let Some(digit) = name.strip_prefix("Num").filter(|value| value.len() == 1 && value.as_bytes()[0].is_ascii_digit()) { return Some(format!("Key{digit}")); }
-            if name.strip_prefix('F').and_then(|value| value.parse::<u8>().ok()).is_some_and(|number| (1..=12).contains(&number)) { return Some(format!("Key{name}")); }
+            if name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase() {
+                return Some(format!("Key{name}"));
+            }
+            if let Some(digit) = name
+                .strip_prefix("Num")
+                .filter(|value| value.len() == 1 && value.as_bytes()[0].is_ascii_digit())
+            {
+                return Some(format!("Key{digit}"));
+            }
+            if name
+                .strip_prefix('F')
+                .and_then(|value| value.parse::<u8>().ok())
+                .is_some_and(|number| (1..=12).contains(&number))
+            {
+                return Some(format!("Key{name}"));
+            }
             None
         }
     }
@@ -2983,9 +3127,13 @@ fn copy_pair_address(ctx: &egui::Context, text: &str) -> Result<(), String> {
     #[cfg(windows)]
     {
         let _ = ctx;
-        clipboard_win::set_clipboard_string(text).map_err(|error| format!("Could not copy address: {error}"))?;
-        let copied = clipboard_win::get_clipboard_string().map_err(|error| format!("Could not verify clipboard: {error}"))?;
-        if copied != text { return Err("The clipboard address did not match. Try copying again.".into()); }
+        clipboard_win::set_clipboard_string(text)
+            .map_err(|error| format!("Could not copy address: {error}"))?;
+        let copied = clipboard_win::get_clipboard_string()
+            .map_err(|error| format!("Could not verify clipboard: {error}"))?;
+        if copied != text {
+            return Err("The clipboard address did not match. Try copying again.".into());
+        }
     }
     #[cfg(not(windows))]
     ctx.copy_text(text.to_owned());

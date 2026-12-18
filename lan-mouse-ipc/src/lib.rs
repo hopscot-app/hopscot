@@ -158,23 +158,57 @@ pub struct WorkspaceRect {
     pub height: u32,
 }
 impl WorkspaceRect {
-    pub fn valid(self) -> bool { self.width > 0 && self.height > 0 && self.width <= 32768 && self.height <= 32768 && self.left.abs_diff(0) <= 1_000_000 && self.top.abs_diff(0) <= 1_000_000 }
-    pub fn right(self) -> i32 { self.left + self.width as i32 }
-    pub fn bottom(self) -> i32 { self.top + self.height as i32 }
-    pub fn overlaps(self, other: Self) -> bool { self.left < other.right() && other.left < self.right() && self.top < other.bottom() && other.top < self.bottom() }
+    pub fn valid(self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.width <= 32768
+            && self.height <= 32768
+            && self.left.abs_diff(0) <= 1_000_000
+            && self.top.abs_diff(0) <= 1_000_000
+    }
+    pub fn right(self) -> i32 {
+        self.left + self.width as i32
+    }
+    pub fn bottom(self) -> i32 {
+        self.top + self.height as i32
+    }
+    pub fn overlaps(self, other: Self) -> bool {
+        self.left < other.right()
+            && other.left < self.right()
+            && self.top < other.bottom()
+            && other.top < self.bottom()
+    }
     pub fn connection(self, other: Self) -> Option<(Position, f32)> {
         let x_overlap = self.left < other.right() && other.left < self.right();
         let y_overlap = self.top < other.bottom() && other.top < self.bottom();
         let (edge, offset) = if y_overlap && self.right() == other.left {
-            (Position::Right, (2.0*(other.top-self.top) as f32 + other.height as f32-self.height as f32)/self.height as f32)
+            (
+                Position::Right,
+                (2.0 * (other.top - self.top) as f32 + other.height as f32 - self.height as f32)
+                    / self.height as f32,
+            )
         } else if y_overlap && other.right() == self.left {
-            (Position::Left, (2.0*(other.top-self.top) as f32 + other.height as f32-self.height as f32)/self.height as f32)
+            (
+                Position::Left,
+                (2.0 * (other.top - self.top) as f32 + other.height as f32 - self.height as f32)
+                    / self.height as f32,
+            )
         } else if x_overlap && self.bottom() == other.top {
-            (Position::Bottom, (2.0*(other.left-self.left) as f32 + other.width as f32-self.width as f32)/self.width as f32)
+            (
+                Position::Bottom,
+                (2.0 * (other.left - self.left) as f32 + other.width as f32 - self.width as f32)
+                    / self.width as f32,
+            )
         } else if x_overlap && other.bottom() == self.top {
-            (Position::Top, (2.0*(other.left-self.left) as f32 + other.width as f32-self.width as f32)/self.width as f32)
-        } else { return None };
-        Some((edge,offset.clamp(-1.0,1.0)))
+            (
+                Position::Top,
+                (2.0 * (other.left - self.left) as f32 + other.width as f32 - self.width as f32)
+                    / self.width as f32,
+            )
+        } else {
+            return None;
+        };
+        Some((edge, offset.clamp(-1.0, 1.0)))
     }
 }
 
@@ -405,7 +439,11 @@ pub enum FrontendEvent {
     ReleaseShortcutSaved(Result<Vec<String>, String>),
     CrossingSettingsSaved(Result<serde_json::Value, String>),
     CrossingSyncState(CrossingSyncSnapshot),
-    WorkspaceLayout { local: Option<WorkspaceRect>, peers: Vec<(ClientHandle, WorkspaceRect)>, pending: usize },
+    WorkspaceLayout {
+        local: Option<WorkspaceRect>,
+        peers: Vec<(ClientHandle, WorkspaceRect)>,
+        pending: usize,
+    },
     WorkspaceLayoutSaved(Result<(), String>),
     LayoutSync {
         handle: ClientHandle,
@@ -430,7 +468,10 @@ pub enum FrontendEvent {
     CaptureStatus(Status),
     /// emulation status
     EmulationStatus(Status),
-    InputBackendError { capture: bool, error: Option<String> },
+    InputBackendError {
+        capture: bool,
+        error: Option<String>,
+    },
     /// authorized public key fingerprints have been updated
     AuthorizedUpdated(HashMap<String, String>),
     /// public key fingerprint of this device
@@ -505,7 +546,11 @@ pub enum FrontendRequest {
         approve: bool,
         sync_now: bool,
     },
-    MoveWorkspaceScreen { handle: ClientHandle, left: i32, top: i32 },
+    MoveWorkspaceScreen {
+        handle: ClientHandle,
+        left: i32,
+        top: i32,
+    },
     UpdateLayout {
         handle: ClientHandle,
         pos: Position,

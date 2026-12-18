@@ -7,7 +7,6 @@ fn main() {
         .manifest_required()
         .expect("embed the Hopscot Windows icon");
 
-
     ShadowBuilder::builder()
         .deny_const(Default::default())
         .build()

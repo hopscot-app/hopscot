@@ -426,7 +426,8 @@ impl eframe::App for Preview {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.transfers.update(&ctx);
-        let light_mix = theme::anim_bool(&ctx, "preview-theme-mix", self.settings.light_theme, 0.28);
+        let light_mix =
+            theme::anim_bool(&ctx, "preview-theme-mix", self.settings.light_theme, 0.28);
         self.palette = Palette::hopscot_mix(light_mix);
         theme::install_style(&ctx, self.palette);
         let p = self.palette;
@@ -585,11 +586,9 @@ impl Preview {
         let crossing = live.as_ref().and_then(|app| app.crossing);
         let connected = live.as_ref().is_none_or(|app| app.connected);
         let layout_editable = connected
-            && live
-                .as_ref()
-                .is_none_or(|app| {
-                    app.arrangement_sent_at.is_none() && app.layout_sync_in_flight.is_empty()
-                });
+            && live.as_ref().is_none_or(|app| {
+                app.arrangement_sent_at.is_none() && app.layout_sync_in_flight.is_empty()
+            });
 
         if width < 980.0 {
             widgets::card(ui, self.palette, |ui| {

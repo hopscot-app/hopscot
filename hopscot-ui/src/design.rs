@@ -180,7 +180,10 @@ impl Design {
         self.received_shared = received;
     }
 
-    fn effective_preview_preset(&self, sync: Option<&CrossingSyncSnapshot>) -> (CrossingPreset, bool) {
+    fn effective_preview_preset(
+        &self,
+        sync: Option<&CrossingSyncSnapshot>,
+    ) -> (CrossingPreset, bool) {
         if !self.individual
             && let Some(peer) = sync.and_then(|s| s.selected.as_ref())
             && peer.role == CrossingSyncRole::Owner
@@ -315,9 +318,7 @@ impl Design {
                                 }
                             }
                             CrossingTransferState::Synced => "Synced with paired device",
-                            CrossingTransferState::PeerOffline => {
-                                "Approved locally · peer offline"
-                            }
+                            CrossingTransferState::PeerOffline => "Approved locally · peer offline",
                             CrossingTransferState::PeerUnsupported => {
                                 "Approved locally · peer build lacks control sync"
                             }
@@ -510,7 +511,8 @@ impl Design {
                     let needs_sync_action = !self.individual
                         && selected_sync.is_some_and(|peer| {
                             peer.role != CrossingSyncRole::None
-                                && (!peer.approved || peer.transfer != CrossingTransferState::Synced)
+                                && (!peer.approved
+                                    || peer.transfer != CrossingTransferState::Synced)
                         });
                     let dirty = self.applied != Some(self.settings());
                     let can_apply = service_ready && !self.saving && (dirty || needs_sync_action);

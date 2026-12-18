@@ -200,17 +200,29 @@ impl FileTransferUi {
         Ok(())
     }
 
-    pub fn begin_dropped_files(&mut self, dropped: &[egui::DroppedFileHandle], ctx: &egui::Context) {
-        let paths: Vec<_> = dropped.iter().map(|file| file.path().to_path_buf()).collect();
-        if paths.is_empty() { return; }
+    pub fn begin_dropped_files(
+        &mut self,
+        dropped: &[egui::DroppedFileHandle],
+        ctx: &egui::Context,
+    ) {
+        let paths: Vec<_> = dropped
+            .iter()
+            .map(|file| file.path().to_path_buf())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         self.dropped_scan = Some(rx);
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let results = paths.into_iter().map(|path| {
-                let result = inspect_dropped_path(&path);
-                (path, result)
-            }).collect();
+            let results = paths
+                .into_iter()
+                .map(|path| {
+                    let result = inspect_dropped_path(&path);
+                    (path, result)
+                })
+                .collect();
             let _ = tx.send(results);
             ctx.request_repaint();
         });
@@ -222,8 +234,12 @@ impl FileTransferUi {
     }
 
     pub fn finish_dropped_files(&mut self) {
-        let Some(scan) = &self.dropped_scan else { return; };
-        let Ok(results) = scan.try_recv() else { return; };
+        let Some(scan) = &self.dropped_scan else {
+            return;
+        };
+        let Ok(results) = scan.try_recv() else {
+            return;
+        };
         self.dropped_scan = None;
         for (path, result) in results {
             match result {
@@ -271,12 +287,26 @@ impl FileTransferUi {
 }
 
 fn inspect_dropped_path(path: &Path) -> Result<(bool, u64), String> {
-    if !path.is_absolute() { return Err("Choose an absolute local path.".into()); }
-    let metadata = path.symlink_metadata().map_err(|error| format!("Could not read {}: {error}", path.display()))?;
-    if !metadata.is_file() && !metadata.is_dir() {
-        return Err(format!("Choose a regular file or folder: {}", path.display()));
+    if !path.is_absolute() {
+        return Err("Choose an absolute local path.".into());
     }
-    Ok((metadata.is_dir(), if metadata.is_file() { metadata.len() } else { 0 }))
+    let metadata = path
+        .symlink_metadata()
+        .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(format!(
+            "Choose a regular file or folder: {}",
+            path.display()
+        ));
+    }
+    Ok((
+        metadata.is_dir(),
+        if metadata.is_file() {
+            metadata.len()
+        } else {
+            0
+        },
+    ))
 }
 
 pub fn peer_label(fingerprint: &str, authorized: &[(String, String)]) -> String {

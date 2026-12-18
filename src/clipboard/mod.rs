@@ -139,14 +139,19 @@ impl Clipboard {
     fn sharing(&self, peer: &Peer) -> bool {
         self.0.clients.clients().into_iter().any(|(config, state)| {
             state.workspace_sharing.unwrap_or(state.active)
-                && config.paired_fingerprint.as_ref().map_or_else(|| config.port == peer.address.port()
-                && (state.ips.contains(&peer.address.ip())
-                    || config.fix_ips.contains(&peer.address.ip())
-                    || config
-                        .hostname
-                        .as_deref()
-                        .and_then(|host| host.parse().ok())
-                        == Some(peer.address.ip())), |key| *key == peer.fingerprint)
+                && config.paired_fingerprint.as_ref().map_or_else(
+                    || {
+                        config.port == peer.address.port()
+                            && (state.ips.contains(&peer.address.ip())
+                                || config.fix_ips.contains(&peer.address.ip())
+                                || config
+                                    .hostname
+                                    .as_deref()
+                                    .and_then(|host| host.parse().ok())
+                                    == Some(peer.address.ip()))
+                    },
+                    |key| *key == peer.fingerprint,
+                )
         })
     }
 

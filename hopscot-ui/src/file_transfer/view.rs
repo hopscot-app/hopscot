@@ -152,19 +152,22 @@ impl FileTransferUi {
             ui.add_space(12.0);
             let since = crate::arrive::group(ui, ("transfer-panel", self.receiving_tab));
             crate::arrive::item(ui, since, 0, |ui| {
-                command = ui.vertical_centered(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width().min(650.0), 0.0),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            if self.receiving_tab {
-                                self.receive(ui, &target, p, icons)
-                            } else {
-                                self.send(ui, &target, p, icons, recipient)
-                            }
-                        },
-                    ).inner
-                }).inner;
+                command = ui
+                    .vertical_centered(|ui| {
+                        ui.allocate_ui_with_layout(
+                            vec2(ui.available_width().min(650.0), 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                if self.receiving_tab {
+                                    self.receive(ui, &target, p, icons)
+                                } else {
+                                    self.send(ui, &target, p, icons, recipient)
+                                }
+                            },
+                        )
+                        .inner
+                    })
+                    .inner;
             });
         });
         ui.add_space(14.0);
@@ -360,9 +363,7 @@ impl FileTransferUi {
                         icons.pill_svg(ui, "Send files", transfer_icon!("send-button"), true, p)
                     })
                     .inner
-                    .on_disabled_hover_text(
-                        "Choose a code-paired device and add files or folders.",
-                    )
+                    .on_disabled_hover_text("Choose a code-paired device and add files or folders.")
                     .clicked()
                     && let Some((address, fingerprint)) = recipient
                 {
@@ -385,7 +386,10 @@ impl FileTransferUi {
             || !target.connected
             || self.pending.is_some()
             || self.staged_paths.is_empty()
-            || self.transfers.iter().any(|row| Filter::Sending.matches(row))
+            || self
+                .transfers
+                .iter()
+                .any(|row| Filter::Sending.matches(row))
         {
             return None;
         }

@@ -1,8 +1,12 @@
 //! The opt-in pairing socket selects only this protocol. Input DTLS still requires a pinned peer.
 
-use std::{future::Future, sync::atomic::{AtomicBool, Ordering}, net::{IpAddr, Ipv4Addr, SocketAddr}};
 use std::sync::Arc;
 use std::time::Duration;
+use std::{
+    future::Future,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use pake_cpace::{BIG_Y_BYTES, CPace, ChannelIdentifier, NetworkEncoder, Packet};
 use sha2::{Digest, Sha256};
@@ -21,7 +25,8 @@ use webrtc_dtls::{
 use webrtc_util::{Conn, KeyingMaterialExporter, conn::Listener};
 use zeroize::{Zeroize, Zeroizing};
 
-pub(crate) const LIFETIME: Duration = Duration::from_secs(lan_mouse_ipc::PAIRING_CODE_LIFETIME_SECS);
+pub(crate) const LIFETIME: Duration =
+    Duration::from_secs(lan_mouse_ipc::PAIRING_CODE_LIFETIME_SECS);
 const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(lan_mouse_ipc::PAIRING_ATTEMPT_TIMEOUT_SECS);
 const ATTEMPTS: u8 = 5;
 const PREFIX: &[u8; 4] = b"HSP2";
@@ -135,8 +140,14 @@ pub(crate) async fn host<F, Fut>(
     display: impl FnOnce(&str, SocketAddr),
     persist: F,
 ) -> Result<PairedPeer, PairError>
-where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
-    host_with_lifetime(bind, cert, input_port, resolution, cancel, display, LIFETIME, persist).await
+where
+    F: Fn(PairedPeer) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
+    host_with_lifetime(
+        bind, cert, input_port, resolution, cancel, display, LIFETIME, persist,
+    )
+    .await
 }
 
 async fn host_with_lifetime<F, Fut>(
@@ -149,13 +160,19 @@ async fn host_with_lifetime<F, Fut>(
     lifetime: Duration,
     persist: F,
 ) -> Result<PairedPeer, PairError>
-where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
+where
+    F: Fn(PairedPeer) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
     let code = random_code()?;
     let listener = listen(bind, settings(cert.clone(), false)).await?;
     let address = listener.addr().await?;
     let deadline = Instant::now() + lifetime;
     display(&code, address);
-    let result = listen_for_peer(&listener, &cert, input_port, resolution, &code, deadline, &cancel, &persist).await;
+    let result = listen_for_peer(
+        &listener, &cert, input_port, resolution, &code, deadline, &cancel, &persist,
+    )
+    .await;
     let _ = timeout(Duration::from_millis(500), listener.close()).await;
     result
 }
@@ -170,7 +187,10 @@ async fn listen_for_peer<F, Fut>(
     cancel: &CancellationToken,
     persist: &F,
 ) -> Result<PairedPeer, PairError>
-where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
+where
+    F: Fn(PairedPeer) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
     for _ in 0..ATTEMPTS {
         let accept = tokio::select! {
             biased;
@@ -192,7 +212,12 @@ where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
         let _ = timeout(Duration::from_millis(250), conn.close()).await;
         match result {
             Ok(peer) => return Ok(peer),
-            Err(error @ (PairError::SavedUnconfirmed | PairError::Persistence(_) | PairError::PeerPersistence | PairError::UnsupportedVersion)) => return Err(error),
+            Err(
+                error @ (PairError::SavedUnconfirmed
+                | PairError::Persistence(_)
+                | PairError::PeerPersistence
+                | PairError::UnsupportedVersion),
+            ) => return Err(error),
             _ if cancel.is_cancelled() => return Err(PairError::Canceled),
             _ if Instant::now() >= deadline => return Err(PairError::TimedOut),
             _ => {}
@@ -210,7 +235,10 @@ pub(crate) async fn join<F, Fut>(
     cancel: CancellationToken,
     persist: F,
 ) -> Result<PairedPeer, PairError>
-where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
+where
+    F: Fn(PairedPeer) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
     if !valid_code(&code) {
         return Err(PairError::CodeFormat);
     }
@@ -250,7 +278,10 @@ async fn exchange<F, Fut>(
     persist: &F,
     saved: &AtomicBool,
 ) -> Result<PairedPeer, PairError>
-where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
+where
+    F: Fn(PairedPeer) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
     let conn = conn
         .as_any()
         .downcast_ref::<DTLSConn>()
@@ -294,23 +325,33 @@ where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
     let profile = serde_json::to_vec(&local_info).map_err(|_| PairError::Authentication)?;
     let fingerprint = crate::crypto::generate_fingerprint(remote);
     let make_peer = |port: InputPort, bytes: &[u8]| -> Result<PairedPeer, PairError> {
-        let info: lan_mouse_ipc::DeviceInfo = serde_json::from_slice(bytes).map_err(|_| PairError::Authentication)?;
+        let info: lan_mouse_ipc::DeviceInfo =
+            serde_json::from_slice(bytes).map_err(|_| PairError::Authentication)?;
         Ok(PairedPeer {
             fingerprint: fingerprint.clone(),
             address: SocketAddr::new(addr.ip(), port.0),
             device_info: Some(lan_mouse_ipc::DeviceInfo {
-                os: device_label(info.os), hostname: device_label(info.hostname), username: device_label(info.username),
-                resolution: info.resolution.filter(|&(w,h)| w > 0 && h > 0 && w <= 32768 && h <= 32768),
+                os: device_label(info.os),
+                hostname: device_label(info.hostname),
+                username: device_label(info.username),
+                resolution: info
+                    .resolution
+                    .filter(|&(w, h)| w > 0 && h > 0 && w <= 32768 && h <= 32768),
             }),
         })
     };
     let peer = if initiator {
         let reply = send_until(conn, HELLO, local.message(), REPLY).await?;
-        if reply.len() != OFFER_LEN + CONFIRM_LEN { return Err(PairError::Authentication); }
-        let (negotiation, peer_port) = local.initiator_process_message::<InputPort>(reply[..OFFER_LEN].to_vec())
+        if reply.len() != OFFER_LEN + CONFIRM_LEN {
+            return Err(PairError::Authentication);
+        }
+        let (negotiation, peer_port) = local
+            .initiator_process_message::<InputPort>(reply[..OFFER_LEN].to_vec())
             .map_err(|_| PairError::Authentication)?;
         let tag = negotiation.tag();
-        let mut key = negotiation.verify_tag(&reply[OFFER_LEN..]).map_err(|_| PairError::Authentication)?;
+        let mut key = negotiation
+            .verify_tag(&reply[OFFER_LEN..])
+            .map_err(|_| PairError::Authentication)?;
         key.zeroize();
         let peer_profile = send_until(conn, CONFIRM, &tag, DONE).await?;
         let peer = make_peer(peer_port, &peer_profile)?;
@@ -322,10 +363,14 @@ where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
         let offer = receive_kind(conn, HELLO).await?;
         let (process, peer_port) = CPace::responder_process_message::<InputPort>(offer)
             .map_err(|_| PairError::Authentication)?;
-        let negotiation = process.finish(local).map_err(|_| PairError::Authentication)?;
+        let negotiation = process
+            .finish(local)
+            .map_err(|_| PairError::Authentication)?;
         let reply = [negotiation.own_message(), &negotiation.tag()].concat();
         let tag = send_until(conn, REPLY, &reply, CONFIRM).await?;
-        let mut key = negotiation.verify_tag(&tag).map_err(|_| PairError::Authentication)?;
+        let mut key = negotiation
+            .verify_tag(&tag)
+            .map_err(|_| PairError::Authentication)?;
         key.zeroize();
         // The peer must save first and provide its profile before this host saves.
         let peer_profile = send_until(conn, DONE, &profile, SAVED).await?;
@@ -338,8 +383,16 @@ where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
     Ok(peer)
 }
 
-async fn persist_local<F, Fut>(conn: &DTLSConn, persist: &F, peer: &PairedPeer, saved: &AtomicBool) -> Result<(), PairError>
-where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
+async fn persist_local<F, Fut>(
+    conn: &DTLSConn,
+    persist: &F,
+    peer: &PairedPeer,
+    saved: &AtomicBool,
+) -> Result<(), PairError>
+where
+    F: Fn(PairedPeer) -> Fut,
+    Fut: Future<Output = Result<(), String>>,
+{
     if let Err(error) = persist(peer.clone()).await {
         let _ = send(conn, SAVE_FAILED, &[]).await;
         return Err(PairError::Persistence(error));
@@ -351,15 +404,28 @@ where F: Fn(PairedPeer) -> Fut, Fut: Future<Output = Result<(), String>> {
 pub(crate) fn local_device_info() -> lan_mouse_ipc::DeviceInfo {
     lan_mouse_ipc::DeviceInfo {
         os: std::env::consts::OS.to_owned(),
-        hostname: device_label(std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME"))
-            .or_else(|_| std::fs::read_to_string("/etc/hostname")).unwrap_or_default()),
-        username: device_label(std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()),
+        hostname: device_label(
+            std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .or_else(|_| std::fs::read_to_string("/etc/hostname"))
+                .unwrap_or_default(),
+        ),
+        username: device_label(
+            std::env::var("USERNAME")
+                .or_else(|_| std::env::var("USER"))
+                .unwrap_or_default(),
+        ),
         resolution: crate::display::primary_display_size(),
     }
 }
 
 fn device_label(value: String) -> String {
-    value.trim().chars().filter(|c| !c.is_control()).take(64).collect()
+    value
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(64)
+        .collect()
 }
 
 async fn send(conn: &DTLSConn, kind: u8, body: &[u8]) -> Result<(), PairError> {
@@ -375,17 +441,32 @@ async fn receive_kind(conn: &DTLSConn, kind: u8) -> Result<Vec<u8>, PairError> {
     loop {
         let len = Conn::recv(conn, &mut buf).await?;
         if len < 5 || &buf[..4] != PREFIX {
-            return Err(if len >= 4 && &buf[..4] == b"HSP1" { PairError::UnsupportedVersion } else { PairError::Authentication });
+            return Err(if len >= 4 && &buf[..4] == b"HSP1" {
+                PairError::UnsupportedVersion
+            } else {
+                PairError::Authentication
+            });
         }
-        if buf[4] == SAVE_FAILED { return Err(PairError::PeerPersistence); }
-        if buf[4] == kind { return Ok(buf[5..len].to_vec()); }
+        if buf[4] == SAVE_FAILED {
+            return Err(PairError::PeerPersistence);
+        }
+        if buf[4] == kind {
+            return Ok(buf[5..len].to_vec());
+        }
     }
 }
 
-async fn send_until(conn: &DTLSConn, kind: u8, body: &[u8], expected: u8) -> Result<Vec<u8>, PairError> {
+async fn send_until(
+    conn: &DTLSConn,
+    kind: u8,
+    body: &[u8],
+    expected: u8,
+) -> Result<Vec<u8>, PairError> {
     loop {
         send(conn, kind, body).await?;
-        if let Ok(result) = timeout(RETRY, receive_kind(conn, expected)).await { return result; }
+        if let Ok(result) = timeout(RETRY, receive_kind(conn, expected)).await {
+            return result;
+        }
     }
 }
 
@@ -475,14 +556,33 @@ mod tests {
     async fn pairing_does_not_report_success_when_host_cannot_save() {
         let (ready, waiting) = oneshot::channel();
         let task = tokio::spawn(host_with_lifetime(
-            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), cert(), 4242, None, CancellationToken::new(),
-            move |code, addr| { ready.send((code.to_owned(), addr)).unwrap(); }, LIFETIME,
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+            cert(),
+            4242,
+            None,
+            CancellationToken::new(),
+            move |code, addr| {
+                ready.send((code.to_owned(), addr)).unwrap();
+            },
+            LIFETIME,
             |_| async { Err("disk write refused".into()) },
         ));
         let (code, addr) = waiting.await.unwrap();
-        let result = join(addr, cert(), 4244, None, Zeroizing::new(code), CancellationToken::new(), |_| async { Ok(()) }).await;
+        let result = join(
+            addr,
+            cert(),
+            4244,
+            None,
+            Zeroizing::new(code),
+            CancellationToken::new(),
+            |_| async { Ok(()) },
+        )
+        .await;
         assert!(matches!(result, Err(PairError::PeerPersistence)));
-        assert!(matches!(task.await.unwrap(), Err(PairError::Persistence(_))));
+        assert!(matches!(
+            task.await.unwrap(),
+            Err(PairError::Persistence(_))
+        ));
     }
 
     #[tokio::test]

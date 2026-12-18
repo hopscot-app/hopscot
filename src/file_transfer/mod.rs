@@ -12,7 +12,8 @@ use std::{
 };
 
 use lan_mouse_ipc::{
-    LocalTransferInfo, TransferCommand, TransferReceiverState, TransferState as State, TransferStatus as Status,
+    LocalTransferInfo, TransferCommand, TransferReceiverState, TransferState as State,
+    TransferStatus as Status,
 };
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
@@ -122,7 +123,10 @@ impl FileTransfer {
         let Some(home) = std::env::var_os(home) else {
             return;
         };
-        if let Err(error) = self.enable(PathBuf::from(home).join("Downloads"), port).await {
+        if let Err(error) = self
+            .enable(PathBuf::from(home).join("Downloads"), port)
+            .await
+        {
             log::warn!("could not enable file receiving for the first pairing: {error}");
         }
     }
@@ -303,7 +307,12 @@ impl FileTransfer {
         self.state().1
     }
 
-    fn offer(&self, peer: &str, manifest: Manifest, peer_ip: Option<IpAddr>) -> Result<Status, String> {
+    fn offer(
+        &self,
+        peer: &str,
+        manifest: Manifest,
+        peer_ip: Option<IpAddr>,
+    ) -> Result<Status, String> {
         manifest.validate()?;
         let (result, expired) = {
             let mut inner = self.0.inner.lock().expect("transfers");
@@ -337,7 +346,13 @@ impl FileTransfer {
                             .iter()
                             .filter(|entry| !entry.path.contains('/'))
                             .take(8)
-                            .map(|entry| if entry.directory { format!("{}/", entry.path) } else { entry.path.clone() })
+                            .map(|entry| {
+                                if entry.directory {
+                                    format!("{}/", entry.path)
+                                } else {
+                                    entry.path.clone()
+                                }
+                            })
                             .collect();
                         status.files = manifest
                             .entries
@@ -622,7 +637,11 @@ impl FileTransfer {
                 let before = job.status.clone();
                 update(&mut job.status);
                 if before.state != State::Completed && job.status.state == State::Completed {
-                    job.status.local.as_mut().expect("local outgoing transfer").completed_at = Some(unix_time());
+                    job.status
+                        .local
+                        .as_mut()
+                        .expect("local outgoing transfer")
+                        .completed_at = Some(unix_time());
                 }
                 job.status != before
             } else {
@@ -699,7 +718,10 @@ fn new_id() -> Result<String, String> {
 }
 
 fn unix_time() -> u64 {
-    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs()
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 fn new_status(id: String, peer: String, state: State) -> Status {

@@ -73,7 +73,9 @@ impl Policy {
     pub fn forget_pairing(&mut self, fingerprint: &str) {
         self.roles.remove(fingerprint);
         self.share_with.retain(|key| key != fingerprint);
-        if self.source.as_deref() == Some(fingerprint) { self.source = None; }
+        if self.source.as_deref() == Some(fingerprint) {
+            self.source = None;
+        }
     }
 
     pub fn record_pairing(&mut self, fingerprint: &str, hosting: bool) {
@@ -166,8 +168,6 @@ impl Design {
     }
 }
 
-
-
 pub(crate) async fn fingerprint(conn: &dyn Conn) -> Option<String> {
     let dtls = conn.as_any().downcast_ref::<DTLSConn>()?;
     let state = dtls.connection_state().await;
@@ -242,7 +242,12 @@ pub(crate) fn export_preset_for_peer(fingerprint: &str) -> Result<String, String
     if design.policy.roles.get(fingerprint) != Some(&PeerRole::Follower) {
         return Err("This computer is not the pairing owner for that peer.".to_owned());
     }
-    if !design.policy.share_with.iter().any(|allowed| allowed == fingerprint) {
+    if !design
+        .policy
+        .share_with
+        .iter()
+        .any(|allowed| allowed == fingerprint)
+    {
         return Err("Host has not approved sharing with this computer yet.".to_owned());
     }
     if !design.authorized(fingerprint) {
@@ -253,7 +258,8 @@ pub(crate) fn export_preset_for_peer(fingerprint: &str) -> Result<String, String
         .ok_or_else(|| "Crossing settings are not configured.".to_owned())?
         .shared
         .bounded();
-    preset_toml_bounded(preset).ok_or_else(|| "Shared preset exceeds control frame limit.".to_owned())
+    preset_toml_bounded(preset)
+        .ok_or_else(|| "Shared preset exceeds control frame limit.".to_owned())
 }
 
 pub(crate) fn apply_received_preset(fingerprint: &str, preset_toml: &str) -> Result<(), String> {

@@ -475,7 +475,13 @@ pub(super) async fn send_files(
             .iter()
             .filter(|entry| !entry.path.contains('/'))
             .take(8)
-            .map(|entry| if entry.directory { format!("{}/", entry.path) } else { entry.path.clone() })
+            .map(|entry| {
+                if entry.directory {
+                    format!("{}/", entry.path)
+                } else {
+                    entry.path.clone()
+                }
+            })
             .collect();
     });
     let (mut client, address) = tokio::select! {

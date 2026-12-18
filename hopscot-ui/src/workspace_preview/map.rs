@@ -113,8 +113,12 @@ pub(super) struct ScreenMap {
     draft: Option<(usize, Placement, Placement)>,
     camera: Option<Camera>,
     grab: Option<(usize, Vec2, Option<Alignment>)>,
-    workspace_draft: Option<(usize, lan_mouse_ipc::WorkspaceRect, lan_mouse_ipc::WorkspaceRect)>,
-    workspace_grab: Option<(usize,Vec2)>,
+    workspace_draft: Option<(
+        usize,
+        lan_mouse_ipc::WorkspaceRect,
+        lan_mouse_ipc::WorkspaceRect,
+    )>,
+    workspace_grab: Option<(usize, Vec2)>,
 }
 
 impl ScreenMap {
@@ -123,65 +127,204 @@ impl ScreenMap {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn show_workspace(&mut self, ui: &mut Ui, p: Palette, height: f32, icons: &mut IconCache,
-        local: &super::Device, peers: &mut [super::Device], selected: &mut usize, local_selected: &mut bool,
-        origin: lan_mouse_ipc::WorkspaceRect, zoom: Option<ZoomAction>, editable: bool,
-        crossing: Option<crate::arrangement::Crossing>) {
+    fn show_workspace(
+        &mut self,
+        ui: &mut Ui,
+        p: Palette,
+        height: f32,
+        icons: &mut IconCache,
+        local: &super::Device,
+        peers: &mut [super::Device],
+        selected: &mut usize,
+        local_selected: &mut bool,
+        origin: lan_mouse_ipc::WorkspaceRect,
+        zoom: Option<ZoomAction>,
+        editable: bool,
+        crossing: Option<crate::arrangement::Crossing>,
+    ) {
         use lan_mouse_ipc::WorkspaceRect;
         const SCALE: f32 = 168.0 / 1920.0;
-        let local_center = vec2(origin.left as f32 + origin.width as f32/2.0, origin.top as f32+origin.height as f32/2.0);
-        let point = |r: WorkspaceRect| (vec2(r.left as f32+r.width as f32/2.0,r.top as f32+r.height as f32/2.0)-local_center)*SCALE;
-        let size = |r: WorkspaceRect| vec2(r.width as f32,r.height as f32)*SCALE;
-        let (canvas, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-        ui.painter().rect_filled(canvas,12,p.bg());
-        let mut map = ui.new_child(egui::UiBuilder::new().id_salt("shared-workspace-map").max_rect(canvas));
+        let local_center = vec2(
+            origin.left as f32 + origin.width as f32 / 2.0,
+            origin.top as f32 + origin.height as f32 / 2.0,
+        );
+        let point = |r: WorkspaceRect| {
+            (vec2(
+                r.left as f32 + r.width as f32 / 2.0,
+                r.top as f32 + r.height as f32 / 2.0,
+            ) - local_center)
+                * SCALE
+        };
+        let size = |r: WorkspaceRect| vec2(r.width as f32, r.height as f32) * SCALE;
+        let (canvas, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        ui.painter().rect_filled(canvas, 12, p.bg());
+        let mut map = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("shared-workspace-map")
+                .max_rect(canvas),
+        );
         map.set_clip_rect(map.clip_rect().intersect(canvas));
         let fit = || {
-            let extent = peers.iter().filter_map(|peer|peer.workspace_rect).fold(size(origin)/2.0, |extent,r| extent.max(point(r).abs()+size(r)/2.0));
-            let scale=(canvas.size()-vec2(36.0,90.0))/(extent*2.0);
-            Camera {pan:Vec2::ZERO,zoom:scale.x.min(scale.y).clamp(0.15,1.0)}
+            let extent = peers
+                .iter()
+                .filter_map(|peer| peer.workspace_rect)
+                .fold(size(origin) / 2.0, |extent, r| {
+                    extent.max(point(r).abs() + size(r) / 2.0)
+                });
+            let scale = (canvas.size() - vec2(36.0, 90.0)) / (extent * 2.0);
+            Camera {
+                pan: Vec2::ZERO,
+                zoom: scale.x.min(scale.y).clamp(0.15, 1.0),
+            }
         };
         let mut camera = self.camera.unwrap_or_else(fit);
-        match zoom {Some(ZoomAction::Scale(factor))=>camera.zoom_at(canvas,canvas.center(),factor),Some(ZoomAction::Reset)=>camera=fit(),None=>{}}
-        let background=map.interact(canvas,map.scope_id().with("pan"),Sense::drag());
+        match zoom {
+            Some(ZoomAction::Scale(factor)) => camera.zoom_at(canvas, canvas.center(), factor),
+            Some(ZoomAction::Reset) => camera = fit(),
+            None => {}
+        }
+        let background = map.interact(canvas, map.scope_id().with("pan"), Sense::drag());
         camera.pan += background.drag_delta();
-        if self.workspace_draft.is_some_and(|(i,old,_)|peers.get(i).and_then(|peer|peer.workspace_rect)!=Some(old)) {self.workspace_draft=None;}
-        let local_screen=Rect::from_center_size(camera.to_screen(canvas,Vec2::ZERO),size(origin)*camera.zoom);
-        if map.interact(local_screen,map.scope_id().with("local"),Sense::click()).clicked(){*local_selected=true;}
-        monitor(&map,map.painter(),local_screen,camera.zoom,local.name(),&local.endpoint(),&format!("{} · Local",local.display_resolution()),1,IconKind::from_os_label(&local.os_label),*local_selected,p,icons);
-        if let Some(crossing)=crossing {crossing.paint(&map,map.painter(),local_screen,p);}
-        let originals:Vec<_>=peers.iter().enumerate().filter_map(|(index,peer)|peer.workspace_rect.map(|rect|(index,rect))).collect();
-        for (i,peer) in peers.iter().enumerate() {
-            let Some(original)=peer.workspace_rect else {continue};
-            let mut rect=self.workspace_draft.filter(|(index,_,_)|*index==i).map_or(original,|(_,_,r)|r);
-            let display=Rect::from_center_size(camera.to_screen(canvas,point(rect)),size(rect)*camera.zoom);
-            let hit=map.interact(display,map.scope_id().with(("workspace-peer",i)),if editable {Sense::click_and_drag()} else {Sense::click()});
-            if hit.clicked() || hit.drag_started(){*selected=i;*local_selected=false;}
-            if editable && hit.drag_started_by(PointerButton::Primary) {
-                self.workspace_grab=hit.interact_pointer_pos().map(|pointer|(i,camera.to_world(canvas,pointer)-point(rect)));
+        if self.workspace_draft.is_some_and(|(i, old, _)| {
+            peers.get(i).and_then(|peer| peer.workspace_rect) != Some(old)
+        }) {
+            self.workspace_draft = None;
+        }
+        let local_screen = Rect::from_center_size(
+            camera.to_screen(canvas, Vec2::ZERO),
+            size(origin) * camera.zoom,
+        );
+        if map
+            .interact(local_screen, map.scope_id().with("local"), Sense::click())
+            .clicked()
+        {
+            *local_selected = true;
+        }
+        monitor(
+            &map,
+            map.painter(),
+            local_screen,
+            camera.zoom,
+            local.name(),
+            &local.endpoint(),
+            &format!("{} · Local", local.display_resolution()),
+            1,
+            IconKind::from_os_label(&local.os_label),
+            *local_selected,
+            p,
+            icons,
+        );
+        if let Some(crossing) = crossing {
+            crossing.paint(&map, map.painter(), local_screen, p);
+        }
+        let originals: Vec<_> = peers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, peer)| peer.workspace_rect.map(|rect| (index, rect)))
+            .collect();
+        for (i, peer) in peers.iter().enumerate() {
+            let Some(original) = peer.workspace_rect else {
+                continue;
+            };
+            let mut rect = self
+                .workspace_draft
+                .filter(|(index, _, _)| *index == i)
+                .map_or(original, |(_, _, r)| r);
+            let display = Rect::from_center_size(
+                camera.to_screen(canvas, point(rect)),
+                size(rect) * camera.zoom,
+            );
+            let hit = map.interact(
+                display,
+                map.scope_id().with(("workspace-peer", i)),
+                if editable {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::click()
+                },
+            );
+            if hit.clicked() || hit.drag_started() {
+                *selected = i;
+                *local_selected = false;
             }
-            if let (Some((index,grab)),Some(pointer))=(self.workspace_grab,hit.interact_pointer_pos()) {
-                if index==i {
-                    let desired=(camera.to_world(canvas,pointer)-grab)/SCALE+local_center;
-                    let others=std::iter::once(origin).chain(originals.iter().filter(|(index,_)|*index!=i).map(|(_,other)|*other)).collect::<Vec<_>>();
-                    if let Some(candidate)=snap_workspace_rect(original,desired,&others) {rect=candidate;}
+            if editable && hit.drag_started_by(PointerButton::Primary) {
+                self.workspace_grab = hit
+                    .interact_pointer_pos()
+                    .map(|pointer| (i, camera.to_world(canvas, pointer) - point(rect)));
+            }
+            if let (Some((index, grab)), Some(pointer)) =
+                (self.workspace_grab, hit.interact_pointer_pos())
+            {
+                if index == i {
+                    let desired = (camera.to_world(canvas, pointer) - grab) / SCALE + local_center;
+                    let others = std::iter::once(origin)
+                        .chain(
+                            originals
+                                .iter()
+                                .filter(|(index, _)| *index != i)
+                                .map(|(_, other)| *other),
+                        )
+                        .collect::<Vec<_>>();
+                    if let Some(candidate) = snap_workspace_rect(original, desired, &others) {
+                        rect = candidate;
+                    }
                     if hit.drag_stopped_by(PointerButton::Primary) {
-                        self.workspace_draft=(rect!=original).then_some((i,original,rect));
-                        self.workspace_grab=None;
+                        self.workspace_draft = (rect != original).then_some((i, original, rect));
+                        self.workspace_grab = None;
                     }
                 }
             }
-            let display=Rect::from_center_size(camera.to_screen(canvas,point(rect)),size(rect)*camera.zoom);
-            monitor(&map,map.painter(),display,camera.zoom,peer.name(),&peer.endpoint(),&peer.display_resolution(),peer.number,IconKind::from_os_label(&peer.os_label),!*local_selected&&*selected==i,p,icons);
+            let display = Rect::from_center_size(
+                camera.to_screen(canvas, point(rect)),
+                size(rect) * camera.zoom,
+            );
+            monitor(
+                &map,
+                map.painter(),
+                display,
+                camera.zoom,
+                peer.name(),
+                &peer.endpoint(),
+                &peer.display_resolution(),
+                peer.number,
+                IconKind::from_os_label(&peer.os_label),
+                !*local_selected && *selected == i,
+                p,
+                icons,
+            );
         }
-        if !map.input(|input|input.pointer.primary_down()){self.workspace_grab=None;}
-        let controls=Rect::from_min_size(canvas.right_bottom()-vec2(216.0,52.0),vec2(206.0,42.0));
-        let mut buttons=map.new_child(egui::UiBuilder::new().id_salt("workspace-actions").max_rect(controls).layout(egui::Layout::right_to_left(Align::Center)));
-        if buttons.add_enabled(editable&&self.workspace_draft.is_some(),egui::Button::new("Apply")).clicked(){
-            if let Some((index,_,rect))=self.workspace_draft.take(){if let Some(peer)=peers.get_mut(index){peer.workspace_rect=Some(rect);}}
+        if !map.input(|input| input.pointer.primary_down()) {
+            self.workspace_grab = None;
         }
-        if buttons.add_enabled(self.workspace_draft.is_some(),egui::Button::new("Reset")).clicked(){self.workspace_draft=None;}
-        self.camera=Some(camera);
+        let controls =
+            Rect::from_min_size(canvas.right_bottom() - vec2(216.0, 52.0), vec2(206.0, 42.0));
+        let mut buttons = map.new_child(
+            egui::UiBuilder::new()
+                .id_salt("workspace-actions")
+                .max_rect(controls)
+                .layout(egui::Layout::right_to_left(Align::Center)),
+        );
+        if buttons
+            .add_enabled(
+                editable && self.workspace_draft.is_some(),
+                egui::Button::new("Apply"),
+            )
+            .clicked()
+        {
+            if let Some((index, _, rect)) = self.workspace_draft.take() {
+                if let Some(peer) = peers.get_mut(index) {
+                    peer.workspace_rect = Some(rect);
+                }
+            }
+        }
+        if buttons
+            .add_enabled(self.workspace_draft.is_some(), egui::Button::new("Reset"))
+            .clicked()
+        {
+            self.workspace_draft = None;
+        }
+        self.camera = Some(camera);
     }
 
     fn placement(&self, i: usize, peer: &super::Device) -> Placement {
@@ -208,7 +351,20 @@ impl ScreenMap {
     ) {
         if let Some(origin) = local.workspace_rect {
             {
-                self.show_workspace(ui, p, height, icons, local, peers, selected, local_selected, origin, zoom, editable, crossing);
+                self.show_workspace(
+                    ui,
+                    p,
+                    height,
+                    icons,
+                    local,
+                    peers,
+                    selected,
+                    local_selected,
+                    origin,
+                    zoom,
+                    editable,
+                    crossing,
+                );
                 return;
             }
         }
@@ -621,23 +777,65 @@ impl ScreenMap {
     }
 }
 
-fn snap_workspace_rect(rect: lan_mouse_ipc::WorkspaceRect, desired: Vec2, others: &[lan_mouse_ipc::WorkspaceRect]) -> Option<lan_mouse_ipc::WorkspaceRect> {
+fn snap_workspace_rect(
+    rect: lan_mouse_ipc::WorkspaceRect,
+    desired: Vec2,
+    others: &[lan_mouse_ipc::WorkspaceRect],
+) -> Option<lan_mouse_ipc::WorkspaceRect> {
     use lan_mouse_ipc::{Position, WorkspaceRect};
-    let left=(desired.x-rect.width as f32/2.0).round() as i32;
-    let top=(desired.y-rect.height as f32/2.0).round() as i32;
-    let mut candidates=Vec::new();
+    let left = (desired.x - rect.width as f32 / 2.0).round() as i32;
+    let top = (desired.y - rect.height as f32 / 2.0).round() as i32;
+    let mut candidates = Vec::new();
     for other in others {
-        let y=top.clamp(other.top-rect.height as i32+1,other.bottom()-1);
-        let x=left.clamp(other.left-rect.width as i32+1,other.right()-1);
-        for (left,top) in [(other.right(),y),(other.left-rect.width as i32,y),(x,other.bottom()),(x,other.top-rect.height as i32)] {
-            let candidate=WorkspaceRect{left,top,..rect};
-            if candidate.valid() && !others.iter().any(|other|candidate.overlaps(*other)) && [Position::Left,Position::Right,Position::Top,Position::Bottom].into_iter().all(|edge|others.iter().filter(|other|candidate.connection(**other).is_some_and(|(side,_)|side==edge)).count()<=1) && !others.iter().any(|a|a.connection(candidate).is_some_and(|(side,_)|others.iter().any(|b|a.connection(*b).is_some_and(|(edge,_)|edge==side)))) {
-                let center=vec2(left as f32+rect.width as f32/2.0,top as f32+rect.height as f32/2.0);
-                candidates.push(((center-desired).length_sq(),candidate));
+        let y = top.clamp(other.top - rect.height as i32 + 1, other.bottom() - 1);
+        let x = left.clamp(other.left - rect.width as i32 + 1, other.right() - 1);
+        for (left, top) in [
+            (other.right(), y),
+            (other.left - rect.width as i32, y),
+            (x, other.bottom()),
+            (x, other.top - rect.height as i32),
+        ] {
+            let candidate = WorkspaceRect { left, top, ..rect };
+            if candidate.valid()
+                && !others.iter().any(|other| candidate.overlaps(*other))
+                && [
+                    Position::Left,
+                    Position::Right,
+                    Position::Top,
+                    Position::Bottom,
+                ]
+                .into_iter()
+                .all(|edge| {
+                    others
+                        .iter()
+                        .filter(|other| {
+                            candidate
+                                .connection(**other)
+                                .is_some_and(|(side, _)| side == edge)
+                        })
+                        .count()
+                        <= 1
+                })
+                && !others.iter().any(|a| {
+                    a.connection(candidate).is_some_and(|(side, _)| {
+                        others
+                            .iter()
+                            .any(|b| a.connection(*b).is_some_and(|(edge, _)| edge == side))
+                    })
+                })
+            {
+                let center = vec2(
+                    left as f32 + rect.width as f32 / 2.0,
+                    top as f32 + rect.height as f32 / 2.0,
+                );
+                candidates.push(((center - desired).length_sq(), candidate));
             }
         }
     }
-    candidates.into_iter().min_by(|a,b|a.0.total_cmp(&b.0)).map(|(_,rect)|rect)
+    candidates
+        .into_iter()
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, rect)| rect)
 }
 
 fn center(placement: Placement, size: Vec2) -> Vec2 {
