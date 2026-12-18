@@ -1,6 +1,6 @@
 use crate::{
     capture::{Capture, CaptureType, ICaptureEvent},
-    client::ClientManager,
+    client::{ClientManager, configured_address_matches},
     config::{Config, ConfigClient},
     connect::LanMouseConnection,
     crypto,
@@ -562,8 +562,8 @@ impl Service {
                     self.local_gui_screen_size = Some(size);
                 }
                 if self
-                    .clipboard_trust(handle)
-                    .verified
+                    .verified_pairings()
+                    .remove(&handle)
                     .is_some_and(|key| self.workspace.member(&key).is_some())
                 {
                     if let Err(err) = self.move_workspace_edge(handle, pos, offset) {
@@ -590,8 +590,8 @@ impl Service {
                     self.local_gui_screen_size = Some(size);
                 }
                 if let Some(key) = self
-                    .clipboard_trust(handle)
-                    .verified
+                    .verified_pairings()
+                    .remove(&handle)
                     .filter(|key| self.workspace.member(key).is_some())
                 {
                     self.workspace_acks.remove(&key);
@@ -624,8 +624,8 @@ impl Service {
             }
             FrontendRequest::Activate(handle, active) => {
                 if let Some(key) = self
-                    .clipboard_trust(handle)
-                    .verified
+                    .verified_pairings()
+                    .remove(&handle)
                     .filter(|key| self.workspace.member(key).is_some())
                 {
                     self.config.set_workspace_sharing(&key, active);
@@ -647,7 +647,7 @@ impl Service {
                 self.save_config();
             }
             FrontendRequest::Delete(handle) => {
-                if let Some(fingerprint) = self.clipboard_trust(handle).verified {
+                if let Some(fingerprint) = self.verified_pairings().remove(&handle) {
                     if self.workspace.member(&fingerprint).is_some() {
                         if let Err(error) = self.remove_workspace_member(&fingerprint) {
                             self.notify_frontend(FrontendEvent::Error(error));
@@ -912,40 +912,51 @@ impl Service {
         keys.entry(peer.fingerprint.clone())
             .or_insert_with(|| peer.address.ip().to_string());
         let mut clients = self.client_configs();
-        let existing =
-            self.resolve_client_by_fingerprint(&peer.fingerprint)
-                .ok()
-                .and_then(|handle| {
-                    self.client_manager
-                        .get_state(handle)
-                        .map(|(config, state)| (handle, config, state))
-                })
-                .or_else(|| {
-                    self.client_manager.get_client_states().into_iter().find(
-                        |(_, config, state)| clipboard_address_matches(config, state, peer.address),
-                    )
-                });
-        if let Some((handle, _, _)) = &existing {
-            if self
-                .clipboard_trust(*handle)
-                .verified
-                .is_some_and(|key| key != peer.fingerprint)
+        let states = self.client_manager.get_client_states();
+        let explicit: Vec<_> = states
+            .iter()
+            .filter(|(_, config, _)| {
+                config.paired_fingerprint.as_deref() == Some(peer.fingerprint.as_str())
+            })
+            .collect();
+        if explicit.len() > 1 {
+            return Err("Duplicate device identity in configuration.".into());
+        }
+        let existing = if let Some(entry) = explicit.first() {
+            Some((*entry).clone())
+        } else if let Ok(handle) = self.resolve_client_by_fingerprint(&peer.fingerprint) {
+            states.iter().find(|(id, _, _)| *id == handle).cloned()
+        } else {
+            let mut matching = states.iter().filter(|(_, config, state)| {
+                configured_address_matches(config, state, peer.address)
+            });
+            let candidate = matching.next().cloned();
+            if matching.next().is_some() {
+                return Err("Multiple configured devices match this address.".into());
+            }
+            candidate
+        };
+        if let Some((handle, config, _)) = &existing {
+            if config
+                .paired_fingerprint
+                .as_ref()
+                .is_some_and(|key| key != &peer.fingerprint)
+                || self
+                    .verified_pairings()
+                    .get(handle)
+                    .is_some_and(|key| key != &peer.fingerprint)
             {
                 return Err("This address belongs to a different paired device. Remove that device before pairing again.".into());
             }
-        }
-        if let Some((_, config, _)) = &existing {
-            for client in clients.iter_mut().filter(|client| {
-                client.port == config.port
-                    && client.hostname == config.hostname
-                    && client.ips.len() == config.fix_ips.len()
-                    && config.fix_ips.iter().all(|ip| client.ips.contains(ip))
-            }) {
-                client.device_info = peer.device_info.clone();
-                client.paired_fingerprint = Some(peer.fingerprint.clone());
-                client.ips.insert(peer.address.ip());
-                client.port = peer.address.port();
-            }
+            let index = states
+                .iter()
+                .position(|(id, _, _)| id == handle)
+                .ok_or("Selected device no longer exists.")?;
+            let client = &mut clients[index];
+            client.device_info = peer.device_info.clone();
+            client.paired_fingerprint = Some(peer.fingerprint.clone());
+            client.ips.insert(peer.address.ip());
+            client.port = peer.address.port();
         }
         let preferred_edge = if hosting {
             Position::Right
@@ -1155,19 +1166,14 @@ impl Service {
                 self.notify_frontend(FrontendEvent::PairingHosts(self.pairing_hosts.clone()));
             }
         }
+        let mut pairings = self.verified_pairings();
         for (handle, config, _) in self.client_manager.get_client_states() {
-            let peer = self
-                .clipboard_trust(handle)
-                .verified
-                .filter(|fingerprint| {
-                    self.resolve_client_by_fingerprint(fingerprint).ok() == Some(handle)
-                })
-                .map(|fingerprint| {
-                    let addresses = self.discovery.as_ref().map_or_else(Vec::new, |discovery| {
-                        discovery.addresses(&fingerprint, config.port)
-                    });
-                    (fingerprint, addresses)
+            let peer = pairings.remove(&handle).map(|fingerprint| {
+                let addresses = self.discovery.as_ref().map_or_else(Vec::new, |discovery| {
+                    discovery.addresses(&fingerprint, config.port)
                 });
+                (fingerprint, addresses)
+            });
             self.client_manager.set_discovered(handle, peer);
             if let Some((config, state)) = self.client_manager.get_state(handle) {
                 if self.network_states.get(&handle) != Some(&state) {
@@ -1277,19 +1283,33 @@ impl Service {
         addrs
     }
 
+    fn verified_pairings(&self) -> HashMap<ClientHandle, String> {
+        let policy = self.config.crossing_sync();
+        let authorized = self
+            .authorized_keys
+            .read()
+            .expect("lock")
+            .keys()
+            .filter(|key| policy.has_pairing(key))
+            .cloned()
+            .collect();
+        self.client_manager
+            .verified_pairings(&authorized, self.config.clipboard_pairings())
+    }
+
     fn resolve_paired_peer(
         &self,
         handle: ClientHandle,
     ) -> Option<(String, String, Vec<SocketAddr>)> {
         let (config, state) = self.client_manager.get_state(handle)?;
-        let trust = self.clipboard_trust(handle);
-        let fp = trust.verified?;
-        let name = trust
-            .candidates
-            .iter()
-            .find(|(k, _)| *k == fp)
-            .map(|(_, n)| n.clone())
-            .filter(|n| !n.is_empty())
+        let fp = self.verified_pairings().remove(&handle)?;
+        let name = self
+            .authorized_keys
+            .read()
+            .expect("lock")
+            .get(&fp)
+            .filter(|name| !name.is_empty())
+            .cloned()
             .unwrap_or_else(|| Self::peer_display_name(&config));
         let paired_addr = self
             .config
@@ -1314,44 +1334,10 @@ impl Service {
         if !self.config.crossing_sync().has_pairing(fingerprint) {
             return Err("Peer has no active code pairing.".into());
         }
-        let explicit: Vec<_> = self
-            .client_manager
-            .get_client_states()
+        self.verified_pairings()
             .into_iter()
-            .filter(|(_, config, _)| config.paired_fingerprint.as_deref() == Some(fingerprint))
-            .map(|(handle, _, _)| handle)
-            .collect();
-        if explicit.len() == 1 {
-            return Ok(explicit[0]);
-        }
-        if explicit.len() > 1 {
-            return Err("Duplicate device identity in configuration.".into());
-        }
-        let paired_addrs: Vec<SocketAddr> = self
-            .config
-            .clipboard_pairings()
-            .into_iter()
-            .flatten()
-            .filter(|(_, key)| **key == fingerprint)
-            .filter_map(|(addr, _)| addr.parse::<SocketAddr>().ok())
-            .collect();
-        let mut matches = Vec::new();
-        for (handle, config, state) in self.client_manager.get_client_states() {
-            if config.paired_fingerprint.is_none()
-                && paired_addrs
-                    .iter()
-                    .any(|addr| clipboard_address_matches(&config, &state, *addr))
-            {
-                matches.push(handle);
-            }
-        }
-        if matches.len() == 1 {
-            Ok(matches[0])
-        } else if matches.is_empty() {
-            Err("No configured device matches that pairing.".into())
-        } else {
-            Err("Multiple configured devices match that pairing.".into())
-        }
+            .find_map(|(handle, key)| (key == fingerprint).then_some(handle))
+            .ok_or_else(|| "No unique configured device matches that pairing.".into())
     }
 
     fn resolve_addrs_for_fingerprint(
@@ -1850,6 +1836,10 @@ impl Service {
                         crate::peer_control::ControlResponse::DeviceInfo(info),
                     ) = outcome
                     {
+                        if let Err(error) = self.recover_workspace_pair(&fingerprint, info.clone())
+                        {
+                            log::warn!("could not recover saved workspace invitation: {error}");
+                        }
                         let old = self.workspace.clone();
                         if self
                             .workspace
@@ -2027,48 +2017,14 @@ impl Service {
         candidates.sort_by(|(a_key, a_name), (b_key, b_name)| {
             a_name.cmp(b_name).then_with(|| a_key.cmp(b_key))
         });
-        let selected = self.client_manager.get_state(handle);
-        let matches_selected = |addr| {
-            selected
-                .as_ref()
-                .is_some_and(|(config, state)| clipboard_address_matches(config, state, addr))
-        };
+        let verified = self.verified_pairings().remove(&handle);
         let configured = self
             .config
             .clipboard_peer()
             .filter(|peer| candidates.iter().any(|(key, _)| *key == peer.fingerprint));
-        let configured_here = configured.as_ref().is_some_and(|peer| {
-            selected
-                .as_ref()
-                .and_then(|(config, _)| config.paired_fingerprint.as_ref())
-                .map_or_else(
-                    || matches_selected(peer.address),
-                    |key| *key == peer.fingerprint,
-                )
-        });
-        let verified = if let Some(fingerprint) = selected
+        let configured_here = configured
             .as_ref()
-            .and_then(|(config, _)| config.paired_fingerprint.clone())
-        {
-            candidates
-                .iter()
-                .any(|(key, _)| *key == fingerprint)
-                .then_some(fingerprint)
-        } else {
-            let mut keys = self
-                .config
-                .clipboard_pairings()
-                .into_iter()
-                .flatten()
-                .filter(|(address, key)| {
-                    address.parse().is_ok_and(matches_selected)
-                        && candidates.iter().any(|(candidate, _)| candidate == *key)
-                })
-                .map(|(_, key)| key);
-            keys.next()
-                .filter(|first| keys.all(|key| key == *first))
-                .cloned()
-        };
+            .is_some_and(|peer| verified.as_deref() == Some(peer.fingerprint.as_str()));
         lan_mouse_ipc::ClipboardTrust {
             handle,
             verified,
@@ -2793,21 +2749,6 @@ fn valid_peer_hostname(host: &str) -> bool {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         })
-}
-
-fn clipboard_address_matches(
-    config: &lan_mouse_ipc::ClientConfig,
-    state: &lan_mouse_ipc::ClientState,
-    address: SocketAddr,
-) -> bool {
-    config.port == address.port()
-        && (state.dns_ips.contains(&address.ip())
-            || config.fix_ips.contains(&address.ip())
-            || config
-                .hostname
-                .as_deref()
-                .and_then(|host| host.parse().ok())
-                == Some(address.ip()))
 }
 
 #[path = "service_workspace.rs"]

@@ -221,6 +221,47 @@ impl ClientManager {
             })
     }
 
+    /// Resolve code-paired identities in both directions, rejecting ambiguous legacy routes.
+    pub(crate) fn verified_pairings(
+        &self,
+        authorized: &HashSet<String>,
+        saved: Option<&HashMap<String, String>>,
+    ) -> HashMap<ClientHandle, String> {
+        let clients = self.clients.borrow();
+        let explicit: HashSet<&str> = clients
+            .iter()
+            .filter_map(|(_, (config, _))| config.paired_fingerprint.as_deref())
+            .collect();
+        let mut matches: HashMap<String, Vec<ClientHandle>> = HashMap::new();
+        for (handle, (config, state)) in clients.iter() {
+            let identity = if let Some(key) = &config.paired_fingerprint {
+                authorized.contains(key).then_some(key)
+            } else {
+                let mut candidates = saved.into_iter().flatten().filter_map(|(address, key)| {
+                    (authorized.contains(key)
+                        && !explicit.contains(key.as_str())
+                        && address
+                            .parse()
+                            .is_ok_and(|addr| configured_address_matches(config, state, addr)))
+                    .then_some(key)
+                });
+                candidates
+                    .next()
+                    .filter(|first| candidates.all(|key| key == *first))
+            };
+            if let Some(key) = identity {
+                matches
+                    .entry(key.clone())
+                    .or_default()
+                    .push(handle as ClientHandle);
+            }
+        }
+        matches
+            .into_iter()
+            .filter_map(|(key, handles)| (handles.len() == 1).then(|| (handles[0], key)))
+            .collect()
+    }
+
     pub(crate) fn discovered_direct(&self, handle: ClientHandle) -> HashSet<IpAddr> {
         self.discovered
             .borrow()
@@ -442,9 +483,77 @@ impl ClientManager {
     }
 }
 
+pub(crate) fn configured_address_matches(
+    config: &ClientConfig,
+    state: &ClientState,
+    address: SocketAddr,
+) -> bool {
+    config.port == address.port()
+        && (state.dns_ips.contains(&address.ip())
+            || config.fix_ips.contains(&address.ip())
+            || config
+                .hostname
+                .as_deref()
+                .and_then(|host| host.parse().ok())
+                == Some(address.ip()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_pairings_prefer_explicit_identity_and_reject_ambiguous_legacy_peers() {
+        let manager = ClientManager::default();
+        let first = manager.add_client();
+        let second = manager.add_client();
+        let ip = "192.168.1.2".parse().unwrap();
+        let other = "192.168.1.3".parse().unwrap();
+        manager.set_fix_ips(first, vec![ip]);
+        manager.set_fix_ips(second, vec![ip]);
+        let authorized = HashSet::from(["first".to_owned(), "second".to_owned()]);
+        let saved = HashMap::from([
+            ("192.168.1.2:4242".to_owned(), "first".to_owned()),
+            ("192.168.1.3:4242".to_owned(), "second".to_owned()),
+        ]);
+        assert!(
+            manager
+                .verified_pairings(&authorized, Some(&saved))
+                .is_empty()
+        );
+        manager.set_fix_ips(second, vec![other]);
+        assert_eq!(
+            manager.verified_pairings(&authorized, Some(&saved)),
+            HashMap::from([(first, "first".to_owned()), (second, "second".to_owned())])
+        );
+        manager.set_fix_ips(first, vec![ip, other]);
+        assert!(
+            !manager
+                .verified_pairings(&authorized, Some(&saved))
+                .contains_key(&first)
+        );
+        let (mut config, _) = manager.get_state(first).unwrap();
+        config.paired_fingerprint = Some("first".to_owned());
+        manager.set_config(first, config);
+        manager.set_fix_ips(first, vec![other]);
+        assert_eq!(
+            manager.verified_pairings(&authorized, Some(&saved))[&first],
+            "first"
+        );
+        manager.set_fix_ips(second, vec![ip]);
+        assert_eq!(
+            manager.verified_pairings(&authorized, Some(&saved)),
+            HashMap::from([(first, "first".to_owned())])
+        );
+        let (mut config, _) = manager.get_state(second).unwrap();
+        config.paired_fingerprint = Some("first".to_owned());
+        manager.set_config(second, config);
+        assert!(
+            manager
+                .verified_pairings(&authorized, Some(&saved))
+                .is_empty()
+        );
+    }
 
     #[test]
     fn reconnect_keeps_saved_address_but_replaces_discovered_candidates() {

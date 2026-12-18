@@ -37,15 +37,36 @@ impl DaemonProcess {
         fs::create_dir_all(&runtime_dir).unwrap();
         fs::create_dir_all(&config_home).unwrap();
         fs::create_dir_all(home.join("Downloads")).unwrap();
+        let port = free_port();
+        let child = Self::spawn(&runtime_dir, &config_home, &home, port);
+
+        let socket_path = runtime_dir.join("lan-mouse-socket.sock");
+        timeout(Duration::from_secs(10), async {
+            while !socket_path.exists() {
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("daemon IPC socket did not appear in time");
+
+        Self {
+            _temp: temp,
+            runtime_dir,
+            config_home,
+            port,
+            child,
+        }
+    }
+
+    fn spawn(runtime_dir: &Path, config_home: &Path, home: &Path, port: u16) -> Child {
         let config_path = config_home.join("hopscot/config.toml");
         let cert_path = config_home.join("hopscot/cert.pem");
-        let port = free_port();
 
         let verbose = std::env::var_os("HOPSCOT_TEST_LOGS").is_some();
-        let child = Command::new(env!("CARGO_BIN_EXE_hopscot"))
-            .env("HOME", &home)
-            .env("XDG_RUNTIME_DIR", &runtime_dir)
-            .env("XDG_CONFIG_HOME", &config_home)
+        Command::new(env!("CARGO_BIN_EXE_hopscot"))
+            .env("HOME", home)
+            .env("XDG_RUNTIME_DIR", runtime_dir)
+            .env("XDG_CONFIG_HOME", config_home)
             .env("HOPSCOT_LOG_LEVEL", if verbose { "info" } else { "warn" })
             .args([
                 "--port",
@@ -68,24 +89,7 @@ impl DaemonProcess {
                 Stdio::piped()
             })
             .spawn()
-            .expect("spawn hopscot daemon");
-
-        let socket_path = runtime_dir.join("lan-mouse-socket.sock");
-        timeout(Duration::from_secs(10), async {
-            while !socket_path.exists() {
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("daemon IPC socket did not appear in time");
-
-        Self {
-            _temp: temp,
-            runtime_dir,
-            config_home,
-            port,
-            child,
-        }
+            .expect("spawn hopscot daemon")
     }
 
     async fn connect_ipc(&self) -> IpcClient {
@@ -312,6 +316,59 @@ async fn pair_daemons(
 
     // Ensure both daemons can reach each other's configured input ports cleanly.
     let _ = (alice.port, bob.port);
+}
+
+#[tokio::test]
+async fn saved_pairing_recovers_missing_workspace_after_restart() {
+    let mut a = DaemonProcess::start().await;
+    let b = DaemonProcess::start().await;
+    let mut ai = a.connect_ipc().await;
+    let mut bi = b.connect_ipc().await;
+    ai.drain_initial_sync().await;
+    bi.drain_initial_sync().await;
+    pair_daemons(&a, &mut ai, &b, &mut bi).await;
+    drop(ai);
+
+    a.child.kill().unwrap();
+    a.child.wait().unwrap();
+    // Simulate a process exit after the pairing write but before workspace registration.
+    let path = a.config_home.join("hopscot/config.toml");
+    let mut config: toml::Value = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(config.as_table_mut().unwrap().remove("workspace").is_some());
+    fs::write(&path, toml::to_string(&config).unwrap()).unwrap();
+    let _ = fs::remove_file(a.runtime_dir.join("lan-mouse-socket.sock"));
+    a.child = DaemonProcess::spawn(
+        &a.runtime_dir,
+        &a.config_home,
+        &a._temp.path().join("home"),
+        a.port,
+    );
+
+    let mut ai = a.connect_ipc().await;
+    ai.drain_initial_sync().await;
+    timeout(Duration::from_secs(35), async {
+        loop {
+            ai.send(FrontendRequest::Sync).await;
+            if let FrontendEvent::WorkspaceLayout {
+                local: Some(_),
+                peers,
+                ..
+            } = ai.next_event().await
+            {
+                if peers.len() == 1 {
+                    break;
+                }
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("authenticated peer profile should restore the workspace membership");
+    let persisted: toml::Value = toml::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        persisted["workspace"]["records"].as_table().unwrap().len(),
+        2
+    );
 }
 
 #[tokio::test]
@@ -1146,7 +1203,7 @@ async fn saved_layout_retries_when_peer_returns() {
 async fn three_computer_workspace_invites_moves_and_revokes_everywhere() {
     let a = DaemonProcess::start().await;
     let b = DaemonProcess::start().await;
-    let c = DaemonProcess::start().await;
+    let mut c = DaemonProcess::start().await;
     let mut ai = a.connect_ipc().await;
     let mut bi = b.connect_ipc().await;
     let mut ci = c.connect_ipc().await;
@@ -1256,8 +1313,24 @@ async fn three_computer_workspace_invites_moves_and_revokes_everywhere() {
     assert_eq!(positions(al, ap.clone()), positions(bl, bp));
     assert_eq!(positions(al, ap), positions(cl, cp));
     assert_eq!(cl.top, al.top - 1080);
+    // Remove C while it is offline, then remove the original author from the
+    // network. B must deliver the tombstone on C's next connection.
+    drop(ci);
+    c.child.kill().unwrap();
+    c.child.wait().unwrap();
     ai.send(FrontendRequest::Delete(handle)).await;
     wait_members(&mut ai, &[&bf]).await;
     wait_members(&mut bi, &[&af]).await;
+    drop(ai);
+    drop(a);
+    let _ = fs::remove_file(c.runtime_dir.join("lan-mouse-socket.sock"));
+    c.child = DaemonProcess::spawn(
+        &c.runtime_dir,
+        &c.config_home,
+        &c._temp.path().join("home"),
+        c.port,
+    );
+    let mut ci = c.connect_ipc().await;
+    ci.drain_initial_sync().await;
     wait_members(&mut ci, &[]).await;
 }

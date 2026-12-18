@@ -238,9 +238,6 @@ impl Workspace {
 }
 
 impl Member {
-    pub(crate) fn author(&self) -> &str {
-        &self.revision.author
-    }
     fn valid(&self) -> bool {
         let key = |value: &str| {
             value.len() == 95

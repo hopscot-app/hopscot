@@ -59,6 +59,53 @@ impl Service {
         Ok(())
     }
 
+    /// Called only after a pinned DeviceInfo response, which also proves the
+    /// other daemon recognizes our code pairing.
+    pub(super) fn recover_workspace_pair(
+        &mut self,
+        fingerprint: &str,
+        info: lan_mouse_ipc::DeviceInfo,
+    ) -> Result<(), String> {
+        if self.pairing.is_some()
+            || self.workspace.member(fingerprint).is_some()
+            || self
+                .workspace
+                .member(&self.public_key_fingerprint)
+                .is_some_and(|member| member.removed)
+        {
+            return Ok(());
+        }
+        let handle = self.resolve_client_by_fingerprint(fingerprint)?;
+        let (config, state) = self
+            .client_manager
+            .get_state(handle)
+            .ok_or("Peer unavailable.")?;
+        if config.paired_fingerprint.as_deref() != Some(fingerprint) {
+            return Ok(());
+        }
+        let address = state
+            .active_addr
+            .or_else(|| {
+                self.config
+                    .clipboard_pairings()
+                    .into_iter()
+                    .flatten()
+                    .find(|(_, key)| key.as_str() == fingerprint)
+                    .and_then(|(addr, _)| addr.parse().ok())
+            })
+            .ok_or("Saved pairing has no address.")?;
+        let hosting = self.config.crossing_sync().role_for(fingerprint)
+            == Some(crate::design_sync::PeerRole::Follower);
+        self.add_workspace_pair(
+            &PairedPeer {
+                fingerprint: fingerprint.to_owned(),
+                address,
+                device_info: Some(info),
+            },
+            hosting,
+        )
+    }
+
     pub(super) fn restore_workspace(&mut self) {
         if self
             .workspace
@@ -105,8 +152,8 @@ impl Service {
         top: i32,
     ) -> Result<(), String> {
         let key = self
-            .clipboard_trust(handle)
-            .verified
+            .verified_pairings()
+            .remove(&handle)
             .ok_or("Pair this device before arranging the workspace.")?;
         let old = self.workspace.clone();
         self.workspace
@@ -130,8 +177,8 @@ impl Service {
             return Err("Alignment offset must be between -1 and 1.".into());
         }
         let key = self
-            .clipboard_trust(handle)
-            .verified
+            .verified_pairings()
+            .remove(&handle)
             .ok_or("Peer is not paired.")?;
         let rects = self.workspace.rectangles();
         let local = rects
@@ -275,11 +322,12 @@ impl Service {
         let local_rect = rects.get(&local_key).copied();
         let mut keys = self.authorized_keys.read().expect("lock").clone();
         let mut desired: Vec<(Option<ClientHandle>, ConfigClient)> = Vec::new();
+        let mut pairings = self.verified_pairings();
         for (handle, cfg, state) in self.client_manager.get_client_states() {
             let identity = cfg
                 .paired_fingerprint
                 .clone()
-                .or_else(|| self.clipboard_trust(handle).verified);
+                .or_else(|| pairings.remove(&handle));
             if let Some(record) = identity
                 .as_deref()
                 .and_then(|key| self.workspace.member(key))
@@ -489,10 +537,9 @@ impl Service {
         let targets: Vec<_> = self
             .workspace
             .members()
-            .filter(|record| {
-                record.fingerprint != self.public_key_fingerprint
-                    && (!record.removed || record.author() == self.public_key_fingerprint)
-            })
+            // Any surviving workspace member can deliver a removal even if
+            // its original author is now offline. Send only the target's tombstone.
+            .filter(|record| record.fingerprint != self.public_key_fingerprint)
             .cloned()
             .collect();
         for target in targets {
