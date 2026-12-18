@@ -415,9 +415,10 @@ impl ClientManager {
         }
     }
 
-    pub(crate) fn set_peer_reachable(&self, handle: ClientHandle, reachable: bool) {
+    pub(crate) fn set_peer_probe(&self, handle: ClientHandle, error: Option<String>) {
         if let Some((_, state)) = self.clients.borrow_mut().get_mut(handle as usize) {
-            state.peer_reachable = reachable;
+            state.peer_reachable = error.is_none();
+            state.peer_control_error = error;
         }
     }
 

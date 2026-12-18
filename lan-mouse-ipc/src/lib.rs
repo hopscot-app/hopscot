@@ -266,6 +266,9 @@ pub struct ClientState {
     /// Authenticated peer-control response observed independently of input capture.
     #[serde(default)]
     pub peer_reachable: bool,
+    /// Last failed authenticated control probe, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_control_error: Option<String>,
     /// Local sharing preference for a workspace member. Crossing also requires adjacent screens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_sharing: Option<bool>,

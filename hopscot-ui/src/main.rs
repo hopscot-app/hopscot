@@ -2257,11 +2257,11 @@ impl HopscotApp {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if self.effect_icons.pill_svg(ui, "Copy redacted report", settings_icon!("copy"), false, p).clicked() {
                     let backend = |enabled| if !self.connected { "Unavailable" } else if enabled { "Active" } else { "Inactive" };
-                    let reachable = self.devices.values().filter(|device| device.state.alive).count();
+                    let reachable = self.devices.values().filter(|device| connected_peer(&device.state)).count();
                     let enabled = self.devices.values().filter(|device| device.state.active).count();
                     let port = if self.connected { self.listen_port.to_string() } else { "Unavailable".into() };
                     ui.ctx().copy_text(format!(
-                        "Hopscot diagnostics (redacted)\nService: {}\nInput port: {port}\nCapture: {}\nEmulation: {}\nDevices: {} configured, {reachable} reachable, {enabled} enabled, {} paused",
+                        "Hopscot diagnostics (redacted)\nService: {}\nInput port: {port}\nCapture: {}\nEmulation: {}\nDevices: {} configured, {reachable} observed, {enabled} enabled, {} paused",
                         if self.connected { "Connected" } else { "Offline" },
                         backend(self.capture_enabled),
                         backend(self.emulation_enabled),
@@ -2293,7 +2293,7 @@ impl HopscotApp {
         let reachable = self
             .devices
             .values()
-            .filter(|device| device.state.alive)
+            .filter(|device| connected_peer(&device.state))
             .count();
 
         arrive::card(ui, p, "diagnostics-service", 0, |ui| {
@@ -2328,7 +2328,7 @@ impl HopscotApp {
                 );
                 diagnostic_readout(
                     &mut columns[2],
-                    "Reachable devices",
+                    "Observed peers",
                     &format!("{reachable} / {}", self.devices.len()),
                     p,
                 );
@@ -2407,18 +2407,43 @@ impl HopscotApp {
                 );
             }
             for (&handle, device) in &self.devices {
-                let name = device.config.hostname.as_deref().unwrap_or("Paired device");
-                let address = Self::peer_addr(device)
-                    .map(|address| address.to_string())
-                    .unwrap_or_else(|| "No address".into());
-                let reachability = if !connected {
-                    "Unknown"
-                } else if device.state.alive {
-                    "Reachable"
-                } else if device.state.resolving {
-                    "Resolving"
+                let name = device
+                    .config
+                    .device_info
+                    .as_ref()
+                    .map(|info| info.hostname.as_str())
+                    .filter(|name| !name.is_empty())
+                    .or(device.config.hostname.as_deref())
+                    .unwrap_or("Paired device");
+                let active = device.state.active_addr.filter(|_| connected);
+                let route = active
+                    .map(|address| {
+                        let link_local =
+                            matches!(address.ip(), IpAddr::V4(ip) if ip.is_link_local());
+                        if link_local {
+                            format!("{address} (IPv4 link-local)")
+                        } else {
+                            address.to_string()
+                        }
+                    })
+                    .unwrap_or_else(|| "No active input route".into());
+                let mut candidates: Vec<_> = device
+                    .state
+                    .ips
+                    .iter()
+                    .chain(&device.config.fix_ips)
+                    .map(|ip| SocketAddr::new(*ip, device.config.port))
+                    .collect();
+                candidates.sort_unstable();
+                candidates.dedup();
+                let candidates = if candidates.is_empty() {
+                    "No known address".into()
                 } else {
-                    "Offline"
+                    candidates
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 };
                 let sharing = if !connected {
                     "Unavailable"
@@ -2426,16 +2451,46 @@ impl HopscotApp {
                     "Paused"
                 } else if device.state.active {
                     "Enabled"
+                } else if device.state.workspace_sharing == Some(true) {
+                    "Enabled (no adjacent edge)"
                 } else {
                     "Disabled"
                 };
+                let input = if active.is_none() {
+                    "Unconfirmed"
+                } else if device.state.alive {
+                    "Ready"
+                } else {
+                    "Unavailable"
+                };
                 inset_box(ui, p, |ui| {
                     ui.set_min_width(ui.available_width());
+                    ui.label(
+                        RichText::new(name)
+                            .font(theme::semibold(14.0))
+                            .color(p.text()),
+                    );
                     ui.horizontal_wrapped(|ui| {
-                        diagnostic_readout(ui, name, &address, p);
-                        diagnostic_readout(ui, "Reachability", reachability, p);
+                        diagnostic_readout(
+                            ui,
+                            "Control probe",
+                            peer_probe_label(&device.state, connected),
+                            p,
+                        );
+                        diagnostic_readout(ui, "Remote input", input, p);
                         diagnostic_readout(ui, "Input sharing", sharing, p);
                     });
+                    diagnostic_readout(ui, "Active input route", &route, p);
+                    diagnostic_readout(ui, "Known addresses", &candidates, p);
+                    if connected {
+                        if let Some(error) = &device.state.peer_control_error {
+                            ui.label(
+                                RichText::new(error)
+                                    .font(theme::regular(12.0))
+                                    .color(p.text_dim()),
+                            );
+                        }
+                    }
                 });
                 ui.add_space(6.0);
             }
@@ -2992,6 +3047,22 @@ fn start_backend(
     }
 }
 
+fn connected_peer(state: &ClientState) -> bool {
+    state.peer_reachable || state.active_addr.is_some()
+}
+
+fn peer_probe_label(state: &ClientState, connected: bool) -> &'static str {
+    if !connected {
+        "Unavailable"
+    } else if state.peer_reachable {
+        "Responded"
+    } else if state.peer_control_error.is_some() {
+        "Failed"
+    } else {
+        "Unconfirmed"
+    }
+}
+
 fn diagnostic_readout(ui: &mut egui::Ui, label: &str, value: &str, p: theme::Palette) {
     ui.vertical(|ui| {
         ui.set_min_width(150.0);
@@ -3058,6 +3129,21 @@ mod tests {
         ] {
             assert_eq!(normalized_fingerprint(bad), None);
         }
+    }
+
+    #[test]
+    fn diagnostics_distinguishes_input_backend_from_peer_probe() {
+        let mut state = ClientState::default();
+        assert_eq!(peer_probe_label(&state, true), "Unconfirmed");
+        state.peer_reachable = true;
+        assert!(connected_peer(&state));
+        assert_eq!(peer_probe_label(&state, true), "Responded");
+        state.peer_reachable = false;
+        state.peer_control_error = Some("Timed out".into());
+        state.active_addr = Some("192.168.0.1:4242".parse().unwrap());
+        assert!(connected_peer(&state));
+        assert_eq!(peer_probe_label(&state, true), "Failed");
+        assert_eq!(peer_probe_label(&state, false), "Unavailable");
     }
 
     #[test]

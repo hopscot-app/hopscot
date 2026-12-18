@@ -1825,13 +1825,23 @@ impl Service {
                 outcome,
             } => {
                 if let Ok(handle) = self.resolve_client_by_fingerprint(&fingerprint) {
-                    let reachable = matches!(
-                        outcome,
-                        crate::peer_control::SendOutcome::Response(
-                            crate::peer_control::ControlResponse::DeviceInfo(_)
-                        )
-                    );
-                    self.client_manager.set_peer_reachable(handle, reachable);
+                    use crate::peer_control::{ControlResponse, SendOutcome};
+                    let error = match &outcome {
+                        SendOutcome::Response(ControlResponse::DeviceInfo(_)) => None,
+                        SendOutcome::PeerOffline => Some(
+                            "Could not connect to known addresses. Check the LAN and firewall.",
+                        ),
+                        SendOutcome::AuthenticationFailed => {
+                            Some("Peer certificate verification failed.")
+                        }
+                        SendOutcome::PeerUnsupported => {
+                            Some("Peer did not return a supported control response.")
+                        }
+                        SendOutcome::TimedOut => Some("Peer control request timed out."),
+                        SendOutcome::Response(_) => Some("Unexpected peer control response."),
+                    };
+                    self.client_manager
+                        .set_peer_probe(handle, error.map(str::to_owned));
                     if let crate::peer_control::SendOutcome::Response(
                         crate::peer_control::ControlResponse::DeviceInfo(info),
                     ) = outcome
